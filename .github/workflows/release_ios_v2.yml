@@ -1,0 +1,348 @@
+# 2.0 App（8 组版）正式 iOS 签名构建 & 自动上传 App Store Connect / TestFlight
+#
+# 适用场景：没有 Mac，全程在 Windows + 浏览器完成上架。
+# 本工作流仅支持手动触发（Actions -> 选择本工作流 -> Run workflow），
+# 不会影响平时 push 代码触发的 build_v2.yml 测试构建。
+#
+# ================= 使用前需在 GitHub 仓库配置的 6 个 Secrets =================
+# 路径：GitHub 仓库 -> Settings -> Secrets and variables -> Actions -> New repository secret
+#
+# 1. IOS_DIST_CERT_P12_BASE64       发布证书 .p12 的 Base64 文本（Apple Distribution）
+# 2. IOS_DIST_CERT_PASSWORD         生成/导出 .p12 时设置的密码
+# 3. IOS_PROVISION_PROFILE_BASE64   App Store 描述文件 .mobileprovision 的 Base64 文本
+# 4. APPSTORE_API_KEY_ID            App Store Connect API Key 的 Key ID（如 2X9R4HXF34）
+# 5. APPSTORE_API_ISSUER_ID         App Store Connect API Key 的 Issuer ID（UUID 格式）
+# 6. APPSTORE_API_KEY_P8_BASE64     下载的 AuthKey_XXXXXX.p8 的 Base64 文本
+#
+# 说明：Team ID、Bundle ID、描述文件名称都会直接从 .mobileprovision 自动读取，不用手填。
+
+name: 发布 2.0 iOS 到 App Store Connect
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_to_appstore:
+        description: '构建完成后直接上传到 TestFlight / App Store Connect（取消勾选则仅测试签名）'
+        type: boolean
+        required: true
+        default: true
+      build_name:
+        description: '版本号（如 1.0.0，留空则沿用 pubspec.yaml）'
+        type: string
+        required: false
+        default: ''
+      build_number:
+        description: '构建号（整数且每次上传必须递增，留空则自动用本次 Actions 运行号）'
+        type: string
+        required: false
+        default: ''
+
+jobs:
+  release_ios:
+    name: 签名并上传 iOS IPA
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    defaults:
+      run:
+        working-directory: offroad_light_8lutebieban
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 检查必需的 Secrets
+        shell: bash
+        env:
+          P12_B64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          P12_PASS: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          PROFILE_B64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          API_P8_B64: ${{ secrets.APPSTORE_API_KEY_P8_BASE64 }}
+          DO_UPLOAD: ${{ inputs.upload_to_appstore }}
+        run: |
+          missing=""
+          [ -z "$P12_B64" ]     && missing="$missing IOS_DIST_CERT_P12_BASE64"
+          [ -z "$P12_PASS" ]    && missing="$missing IOS_DIST_CERT_PASSWORD"
+          [ -z "$PROFILE_B64" ] && missing="$missing IOS_PROVISION_PROFILE_BASE64"
+          if [ "$DO_UPLOAD" = "true" ]; then
+            [ -z "$API_KEY_ID" ]    && missing="$missing APPSTORE_API_KEY_ID"
+            [ -z "$API_ISSUER_ID" ] && missing="$missing APPSTORE_API_ISSUER_ID"
+            [ -z "$API_P8_B64" ]    && missing="$missing APPSTORE_API_KEY_P8_BASE64"
+          fi
+          if [ -n "$missing" ]; then
+            echo "::error::缺少以下 GitHub Secrets，请先在仓库 Settings -> Secrets and variables -> Actions 中配置:${missing}"
+            exit 1
+          fi
+          echo "所有必需 Secrets 已就绪。"
+
+      - name: 安装 Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: 拉取依赖并静态检查
+        run: |
+          flutter pub get
+          flutter analyze
+
+      - name: 导入发布证书与描述文件
+        id: signing
+        shell: bash
+        env:
+          P12_B64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          P12_PASS: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          PROFILE_B64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+
+          CERT_PATH="$RUNNER_TEMP/dist_cert.p12"
+          PROFILE_PATH="$RUNNER_TEMP/appstore.mobileprovision"
+          PROFILE_PLIST="$RUNNER_TEMP/profile.plist"
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASS=$(openssl rand -hex 16)
+
+          # 解码时去掉粘贴可能带入的换行和空格
+          printf '%s' "$P12_B64" | tr -d '\r\n ' | base64 --decode > "$CERT_PATH"
+          printf '%s' "$PROFILE_B64" | tr -d '\r\n ' | base64 --decode > "$PROFILE_PATH"
+
+          # 解析描述文件，自动拿 Team ID / Bundle ID / Profile 名称
+          security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$PROFILE_PLIST")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$PROFILE_PLIST")
+          TEAM_ID=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$PROFILE_PLIST")
+          APP_ID_FULL=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$PROFILE_PLIST")
+          BUNDLE_ID="${APP_ID_FULL#${TEAM_ID}.}"
+
+          echo "描述文件名称: $PROFILE_NAME"
+          echo "Team ID     : $TEAM_ID"
+          echo "Bundle ID   : $BUNDLE_ID"
+
+          if [[ "$BUNDLE_ID" == *"*"* ]]; then
+            echo "::error::描述文件使用的是通配符 App ID（$BUNDLE_ID），App Store 上架必须使用精确的 Explicit App ID。"
+            exit 1
+          fi
+
+          if /usr/libexec/PlistBuddy -c 'Print :ProvisionedDevices' "$PROFILE_PLIST" >/dev/null 2>&1; then
+            echo "::error::你上传的是 Development/Ad-Hoc 描述文件（包含设备列表），上架必须选择 App Store Connect Distribution 类型。"
+            exit 1
+          fi
+
+          # 同时写入新旧两个目录，兼容 Xcode 15 与 Xcode 16+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+          cp "$PROFILE_PATH" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+          # 创建临时钥匙串并导入 .p12
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$P12_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          IDENTITIES=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")
+          echo "$IDENTITIES"
+          SIGN_IDENTITY=$(printf '%s\n' "$IDENTITIES" | grep -E "Apple Distribution|iPhone Distribution" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
+          if [ -z "$SIGN_IDENTITY" ]; then
+            echo "::error::钥匙串中未找到有效的 Apple Distribution 证书，请检查 .p12 是否包含私钥且证书类型为 Apple Distribution。"
+            exit 1
+          fi
+          echo "使用签名身份: $SIGN_IDENTITY"
+
+          {
+            echo "team_id=$TEAM_ID"
+            echo "bundle_id=$BUNDLE_ID"
+            echo "profile_name=$PROFILE_NAME"
+            echo "sign_identity=$SIGN_IDENTITY"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 编译 Flutter Release 产物（无签名）
+        shell: bash
+        env:
+          INPUT_BUILD_NAME: ${{ inputs.build_name }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          BUILD_NUM="${INPUT_BUILD_NUMBER:-$RUN_NUMBER}"
+          ARGS=(--release --no-codesign --build-number="$BUILD_NUM")
+          if [ -n "$INPUT_BUILD_NAME" ]; then
+            ARGS+=(--build-name="$INPUT_BUILD_NAME")
+          fi
+          echo "Flutter 构建参数: ${ARGS[*]}"
+          flutter build ios "${ARGS[@]}" 2>&1 | tee /tmp/release-flutter.log
+
+      - name: 仅对 Runner 目标注入手动签名配置并归档导出 IPA
+        id: export
+        shell: bash
+        env:
+          TEAM_ID: ${{ steps.signing.outputs.team_id }}
+          BUNDLE_ID: ${{ steps.signing.outputs.bundle_id }}
+          PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
+          SIGN_IDENTITY: ${{ steps.signing.outputs.sign_identity }}
+        run: |
+          set -euo pipefail
+
+          # 只改工作区副本中 Runner Target 的 Release 配置，避免把 PROVISIONING_PROFILE_SPECIFIER
+          # 通过 xcodebuild 命令行污染到 FlutterGeneratedPluginSwiftPackage（SPM 包不允许配描述文件）。
+          python3 - <<'PY'
+          import os, re
+
+          pbx_path = "ios/Runner.xcodeproj/project.pbxproj"
+          team_id = os.environ["TEAM_ID"]
+          bundle_id = os.environ["BUNDLE_ID"]
+          profile_name = os.environ["PROFILE_NAME"]
+          sign_identity = os.environ["SIGN_IDENTITY"]
+
+          with open(pbx_path, "r", encoding="utf-8") as f:
+              text = f.read()
+
+          # 1. 移除 Project 级 Release 配置里默认的 iPhone Developer，避免与 Apple Distribution 冲突
+          proj_rel_pat = re.compile(
+              r'(97C147041CF9000F007C117D /\* Release \*/ = \{.*?buildSettings = \{)(.*?)(\};)',
+              re.S,
+          )
+          def clean_proj_release(m):
+              body = re.sub(r'\n\s*"CODE_SIGN_IDENTITY\[sdk=iphoneos\*\]"\s*=\s*"[^"]*";', '', m.group(2))
+              return m.group(1) + body + m.group(3)
+          text, n1 = proj_rel_pat.subn(clean_proj_release, text, count=1)
+          assert n1 == 1, "未找到 Project 级 Release 配置块"
+
+          # 2. 写入 Runner Target 的 Release 手动签名配置与 Bundle ID
+          runner_rel_pat = re.compile(
+              r'(97C147071CF9000F007C117D /\* Release \*/ = \{.*?buildSettings = \{)(.*?)(\};)',
+              re.S,
+          )
+          def patch_runner_release(m):
+              body = m.group(2)
+              if re.search(r'PRODUCT_BUNDLE_IDENTIFIER\s*=\s*[^;]+;', body):
+                  body = re.sub(
+                      r'PRODUCT_BUNDLE_IDENTIFIER\s*=\s*[^;]+;',
+                      f'PRODUCT_BUNDLE_IDENTIFIER = {bundle_id};',
+                      body,
+                  )
+              else:
+                  body += f'\n\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = {bundle_id};'
+              signing_lines = (
+                  f'\n\t\t\t\tCODE_SIGN_IDENTITY = "{sign_identity}";'
+                  f'\n\t\t\t\t"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "{sign_identity}";'
+                  f'\n\t\t\t\tCODE_SIGN_STYLE = Manual;'
+                  f'\n\t\t\t\tDEVELOPMENT_TEAM = "{team_id}";'
+                  f'\n\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "{profile_name}";'
+              )
+              return m.group(1) + body + signing_lines + '\n\t\t\t' + m.group(3)
+          text, n2 = runner_rel_pat.subn(patch_runner_release, text, count=1)
+          assert n2 == 1, "未找到 Runner Target 的 Release 配置块"
+
+          with open(pbx_path, "w", encoding="utf-8") as f:
+              f.write(text)
+          print(f"已注入 Runner Release 手动签名：Bundle ID={bundle_id}, Team={team_id}")
+          PY
+
+          cat > /tmp/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>teamID</key>
+            <string>${TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>signingCertificate</key>
+            <string>${SIGN_IDENTITY}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${BUNDLE_ID}</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          ARCHIVE_PATH="$PWD/build/ios/archive/Runner.xcarchive"
+          EXPORT_DIR="$PWD/build/ios/ipa"
+
+          xcodebuild \
+            -workspace ios/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE_PATH" \
+            archive 2>&1 | tee /tmp/release-archive.log
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath "$ARCHIVE_PATH" \
+            -exportPath "$EXPORT_DIR" \
+            -exportOptionsPlist /tmp/ExportOptions.plist 2>&1 | tee /tmp/release-export.log
+
+          IPA_PATH=$(find "$EXPORT_DIR" -maxdepth 1 -name '*.ipa' | head -n 1)
+          if [ -z "$IPA_PATH" ]; then
+            echo "::error::导出 IPA 失败，未找到 .ipa 文件。"
+            exit 1
+          fi
+          ls -lh "$IPA_PATH"
+          echo "ipa_path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: 上传到 App Store Connect / TestFlight
+        if: ${{ inputs.upload_to_appstore }}
+        shell: bash
+        env:
+          IPA_PATH: ${{ steps.export.outputs.ipa_path }}
+          API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          API_P8_B64: ${{ secrets.APPSTORE_API_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          printf '%s' "$API_P8_B64" | tr -d '\r\n ' | base64 --decode \
+            > "$HOME/.appstoreconnect/private_keys/AuthKey_${API_KEY_ID}.p8"
+
+          xcrun altool --upload-app \
+            --type ios \
+            --file "$IPA_PATH" \
+            --apiKey "$API_KEY_ID" \
+            --apiIssuer "$API_ISSUER_ID" 2>&1 | tee /tmp/release-upload.log
+
+      - name: 清理临时证书与密钥
+        if: always()
+        shell: bash
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/dist_cert.p12" \
+                 "$RUNNER_TEMP/appstore.mobileprovision" \
+                 "$RUNNER_TEMP/profile.plist" \
+                 /tmp/ExportOptions.plist \
+                 "$HOME/.appstoreconnect/private_keys"
+
+      - name: 失败时暴露报错
+        if: failure()
+        shell: bash
+        run: |
+          for f in /tmp/release-flutter.log /tmp/release-archive.log /tmp/release-export.log /tmp/release-upload.log; do
+            [ -f "$f" ] || continue
+            echo "================ $f 尾部 ================"
+            tail -c 4000 "$f"
+          done
+          msg=$(cat /tmp/release-*.log 2>/dev/null \
+                | grep -iE "(error:|fatal:|ITMS-|failed|No profiles|doesn't match|signing)" \
+                | tail -25 | tr '\n' '~')
+          echo "::error::${msg:-请查看构建日志尾部}"
+
+      - name: 上传失败日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios-v2-logs
+          path: /tmp/release-*.log
+          retention-days: 7

@@ -1,0 +1,2 @@
+"NSBluetoothAlwaysUsageDescription" = "Used to search for and connect to your vehicle's off-road light controller via Bluetooth to control light groups, brightness, and modes.";
+"NSBluetoothPeripheralUsageDescription" = "Used to search for and connect to your vehicle's off-road light controller via Bluetooth to control light groups, brightness, and modes.";

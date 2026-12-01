@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Support — SPOTLIGHT</title>
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="lang.js"></script>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="index.html">
+        <img src="icon.png" alt="SPOTLIGHT Icon">
+        <div>
+          <div class="brand-title">SPOTLIGHT</div>
+          <div class="brand-sub" data-i18n="en">Off-Road Light BLE Controller</div>
+          <div class="brand-sub" data-i18n="zh">越野射灯蓝牙控制器</div>
+        </div>
+      </a>
+      <nav class="nav">
+        <a href="index.html">
+          <span data-i18n="en">Home</span>
+          <span data-i18n="zh">首页</span>
+        </a>
+        <a href="support.html" class="active">
+          <span data-i18n="en">Support</span>
+          <span data-i18n="zh">技术支持</span>
+        </a>
+        <a href="privacy.html">
+          <span data-i18n="en">Privacy</span>
+          <span data-i18n="zh">隐私政策</span>
+        </a>
+        <button id="langToggle" class="lang-btn" type="button">中文</button>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div class="badge red" data-i18n="en">Help Center &amp; Hardware Guide</div>
+      <div class="badge red" data-i18n="zh">帮助中心与硬件使用指南</div>
+      <h1 data-i18n="en">SPOTLIGHT Support</h1>
+      <h1 data-i18n="zh">SPOTLIGHT 技术支持</h1>
+      <p class="meta" data-i18n="en">Setup steps, troubleshooting, and direct contact for the SPOTLIGHT off-road lighting system.</p>
+      <p class="meta" data-i18n="zh">越野射灯蓝牙控制器连接指南、常见问题排查与售后技术联系方式。</p>
+    </section>
+
+    <div data-i18n="en">
+      <section class="card">
+        <h2>Quick Start</h2>
+        <ol>
+          <li>Power on the vehicle's <span class="code-inline">OffRoad-Light</span> controller board.</li>
+          <li>Enable Bluetooth on your iPhone and open <strong>SPOTLIGHT</strong>. When prompted, tap <strong>Allow</strong> for Bluetooth access.</li>
+          <li>Tap the Bluetooth icon in the top-right corner and select <span class="code-inline">OffRoad-Light</span> from the list.</li>
+          <li>Control individual light groups on the vehicle map, switch Main/Aux presets at the bottom bar, drag the brightness bar, or open <strong>Channels</strong> for 24-channel independent control.</li>
+        </ol>
+      </section>
+
+      <section class="card">
+        <h2>Frequently Asked Questions</h2>
+
+        <div class="faq-item">
+          <h3>Cannot find "OffRoad-Light" when scanning?</h3>
+          <p>
+            Confirm the controller has 12V power and is not already connected to another phone (the controller accepts one BLE connection at a time). Stay within 5–10 meters and tap the refresh icon in the device picker.
+          </p>
+        </div>
+
+        <div class="faq-item">
+          <h3>Accidentally denied Bluetooth permission on iPhone?</h3>
+          <p>
+            Open iOS <strong>Settings → Privacy &amp; Security → Bluetooth</strong> (or <strong>Settings → SPOTLIGHT</strong>) and enable Bluetooth access for SPOTLIGHT, then return to the app.
+          </p>
+        </div>
+
+        <div class="faq-item">
+          <h3>Why are Groups 1–4 or Groups 5–8 greyed out ("Not fitted")?</h3>
+          <p>
+            The controller automatically detects which PCA9685 driver boards are installed (<span class="code-inline">0x40</span> for Main groups 1–4, <span class="code-inline">0x41</span> for Aux groups 5–8). If a vehicle only installs one board, the unused section is shown as "Not fitted" automatically.
+          </p>
+        </div>
+
+        <div class="faq-item">
+          <h3>Why is the brightness slider locked / dimmed?</h3>
+          <p>
+            The brightness slider adjusts steady White spotlight beams. DRL, Ambient, Strobe, and Dim (10%) use fixed hardware duty cycles, so the slider locks automatically when no steady White light is active.
+          </p>
+        </div>
+
+        <div class="faq-item">
+          <h3>"Firmware version mismatch" banner appears?</h3>
+          <p>
+            This 2.0 app requires 2.0 controller firmware (protocol v20). Please ensure your controller board is flashed with the matching 2.0 firmware.
+          </p>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Contact Us</h2>
+        <p>Need further assistance with hardware wiring, firmware updates, or the app? Reach out to our support team:</p>
+        <ul>
+          <li>Email: <a href="mailto:981182547@qq.com">981182547@qq.com</a></li>
+          <li>Issue Tracker: <a href="https://github.com/981182547/YueyeShedeng/issues" target="_blank" rel="noopener">GitHub Issues</a></li>
+        </ul>
+      </section>
+    </div>
+
+    <div data-i18n="zh">
+      <section class="card">
+        <h2>快速连接步骤</h2>
+        <ol>
+          <li>给车上的 <span class="code-inline">OffRoad-Light</span> 射灯控制板上电。</li>
+          <li>打开手机蓝牙并启动 <strong>SPOTLIGHT</strong>，首次弹窗时请点<strong>「允许」</strong>使用蓝牙。</li>
+          <li>点击右上角蓝牙图标，在设备列表中选择带「射灯」标记的 <span class="code-inline">OffRoad-Light</span>。</li>
+          <li>连接成功后，可直接点击车图或 1~8 组卡片开关灯组，使用底部主灯/辅助灯快捷模式、亮度条，或进入「分路控制」独立控制 24 路输出。</li>
+        </ol>
+      </section>
+
+      <section class="card">
+        <h2>常见问题排查</h2>
+
+        <div class="faq-item">
+          <h3>搜索不到 OffRoad-Light 设备怎么办？</h3>
+          <p>
+            请确认控制板已正常通电，且当前未被另一台手机占用连接（控制板同一时间仅支持一台手机蓝牙连接）。靠近车辆 5~10 米内，在设备列表中点击右上角刷新重试。
+          </p>
+        </div>
+
+        <div class="faq-item">
+          <h3>iPhone 上不小心拒绝了蓝牙权限怎么恢复？</h3>
+          <p>
+            前往系统 <strong>设置 → 隐私与安全性 → 蓝牙</strong>（或 <strong>设置 → SPOTLIGHT</strong>），打开 SPOTLIGHT 的蓝牙开关，再切回 App 重新搜索即可。
+          </p>
+        </div>
+
+        <div class="faq-item">
+          <h3>为什么主灯（1~4 组）或辅助灯（5~8 组）显示灰色的「未接」？</h3>
+          <p>
+            控制板会自动检测车上实际接入的驱动板（主灯板 <span class="code-inline">0x40</span> / 辅助灯板 <span class="code-inline">0x41</span>）。只安装了单板时，未接入的那一区会自动置灰且不可点击，属于正常硬件识别。
+          </p>
+        </div>
+
+        <div class="faq-item">
+          <h3>为什么亮度滑条是锁住/灰色的？</h3>
+          <p>
+            亮度条仅调节「白光常亮」灯组的占空比。日行灯、氛围灯、爆闪和微亮（10%）由固件固定亮度，当没有白光常亮灯组开启时，滑条会自动锁定。
+          </p>
+        </div>
+
+        <div class="faq-item">
+          <h3>顶部弹出「固件版本不匹配」提示？</h3>
+          <p>
+            2.0（8 组版）App 需配合协议版本 v20 的 2.0 固件使用，请确认控制板烧录的是对应版本固件。
+          </p>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>联系技术支持</h2>
+        <p>如在安装接线、蓝牙连接或使用过程中遇到任何问题，欢迎联系我们：</p>
+        <ul>
+          <li>支持邮箱：<a href="mailto:981182547@qq.com">981182547@qq.com</a></li>
+          <li>在线反馈：<a href="https://github.com/981182547/YueyeShedeng/issues" target="_blank" rel="noopener">GitHub Issues</a></li>
+        </ul>
+      </section>
+    </div>
+
+    <footer>
+      <span>© 2026 SPOTLIGHT</span>
+      <span>
+        <a href="index.html"><span data-i18n="en">Home</span><span data-i18n="zh">首页</span></a>
+        ·
+        <a href="privacy.html"><span data-i18n="en">Privacy Policy</span><span data-i18n="zh">隐私政策</span></a>
+      </span>
+    </footer>
+  </div>
+</body>
+</html>
