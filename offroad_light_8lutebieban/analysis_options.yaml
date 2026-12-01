@@ -7,6 +7,10 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+  errors:
+    # Flutter 3.47+ 将 package:flutter/material.dart 标为 deprecated（info 级），
+    # 避免云端 stable 升级后因为废弃提示阻断 CI 打包
+    deprecated_member_use: ignore
 include: package:flutter_lints/flutter.yaml
 
 linter:

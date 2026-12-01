@@ -86,7 +86,7 @@ jobs:
       - name: 拉取依赖并静态检查
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos
 
       - name: 导入发布证书与描述文件
         id: signing
