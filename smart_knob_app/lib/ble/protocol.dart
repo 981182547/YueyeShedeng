@@ -1,0 +1,219 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import '../models/knob_models.dart';
+
+/// 车载智能语音旋钮 2.0 统一蓝牙协议（Nordic UART Service）。
+///
+/// 封包格式：[0xA5][OP][LEN_hi][LEN_lo][payload...]
+/// 完全向下兼容现有 2.0 8 组 24 路控灯指令（0x11~0x20），
+/// 并新增旋钮电量/姿态/光敏雨滴/Wi-Fi 配网/表盘/OTA/AI 配置指令（0x21~0x39）。
+class Protocol {
+  static const serviceUuid = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+  static const rxUuid = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // App -> 设备
+  static const txUuid = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // 设备 -> App Notify
+
+  static const deviceNames = ['Aurora-Knob', 'OffRoad-Light'];
+  static const magic = 0xA5;
+
+  /// 支持的固件协议版本：20 = 2.0 经典控制板，21 = 2.0 智能语音旋钮。
+  static const fwVersionMin = 20;
+  static const fwVersionKnob = 21;
+
+  // ---- 基础控灯（App -> 设备，兼容 2.0） ----
+  static const opText = 0x01;
+  static const opChMask = 0x11;   // [b3,b2,b1,b0]
+  static const opCh = 0x12;       // [ch, on]
+  static const opBright = 0x14;   // [duty 0~100]
+  static const opQuery = 0x15;    // []
+  static const opGroupSet = 0x16; // [groups, act]
+  static const opParty = 0x17;    // [on]
+
+  // ---- 旋钮扩展指令（App -> 设备） ----
+  static const opSetSensor = 0x22;     // [autoLight, dayDuty, luxHi, luxLo, rainAmber, autoScreen, scrBright, strobeSpeed]
+  static const opWifiScan = 0x30;      // [] 触发 ESP32-S3 扫描周围 2.4G Wi-Fi
+  static const opWifiConnect = 0x32;   // UTF-8 JSON: {"ssid":"...","pwd":"..."}
+  static const opSetDial = 0x34;       // [dialId]
+  static const opOtaStart = 0x35;      // UTF-8 URL (空表示使用后台默认最新)
+  static const opCalibrateImu = 0x37;  // [] 六轴姿态仪一键水平归零
+  static const opPairFront = 0x38;     // [] 触发车内 S3 与前舱 C3 BLE 配对
+  static const opSetAiConfig = 0x39;   // UTF-8 JSON: {"enabled":true,"role":"...","tone":"...","memory":true}
+
+  // ---- 设备主动上报（Notify） ----
+  static const opStatus = 0x20;       // [party, flash, dim, bright, ver, m3, m2, m1, m0, boards]
+  static const opTelemetry = 0x21;    // JSON 或 12B 定长：电量/充电/前舱链路/电瓶mV/roll/pitch/dialId/lux/night/rain
+  static const opWifiScanResp = 0x31; // UTF-8 JSON list: [{"s":"SSID","r":-52,"e":1}, ...]
+  static const opWifiState = 0x33;    // UTF-8 JSON: {"st":2,"s":"SSID","r":-50,"ip":"192.168.43.12"}
+  static const opOtaProgress = 0x36;  // [phase, progress 0~100]
+
+  static Uint8List frame(int op, List<int> payload) {
+    final len = payload.length;
+    final out = Uint8List(4 + len);
+    out[0] = magic;
+    out[1] = op;
+    out[2] = (len >> 8) & 0xFF;
+    out[3] = len & 0xFF;
+    out.setRange(4, 4 + len, payload);
+    return out;
+  }
+
+  static Uint8List jsonFrame(int op, Map<String, Object?> map) =>
+      frame(op, utf8.encode(jsonEncode(map)));
+
+  static Uint8List chMask(int mask) => frame(opChMask, [
+        (mask >> 24) & 0xFF,
+        (mask >> 16) & 0xFF,
+        (mask >> 8) & 0xFF,
+        mask & 0xFF,
+      ]);
+
+  static Uint8List channel(int ch, bool on) =>
+      frame(opCh, [ch & 0xFF, on ? 1 : 0]);
+
+  static Uint8List brightness(int duty) =>
+      frame(opBright, [duty.clamp(0, 100)]);
+
+  static Uint8List query() => frame(opQuery, const []);
+
+  static Uint8List groupSet(int groups, int act) =>
+      frame(opGroupSet, [groups & 0xFF, act & 0xFF]);
+
+  static Uint8List party(bool on) => frame(opParty, [on ? 1 : 0]);
+
+  static Uint8List sensorConfig(SensorConfig cfg) => frame(opSetSensor, [
+        cfg.autoLightEnabled ? 1 : 0,
+        cfg.dayDuty.clamp(5, 100),
+        (cfg.luxThreshold >> 8) & 0xFF,
+        cfg.luxThreshold & 0xFF,
+        cfg.rainAmberEnabled ? 1 : 0,
+        cfg.autoScreenDim ? 1 : 0,
+        cfg.screenBrightness.clamp(10, 100),
+        cfg.strobeSpeed.clamp(0, 2),
+      ]);
+
+  static Uint8List wifiScan() => frame(opWifiScan, const []);
+
+  static Uint8List wifiConnect(String ssid, String password) =>
+      jsonFrame(opWifiConnect, {'ssid': ssid, 'pwd': password});
+
+  static Uint8List setDial(int dialId) => frame(opSetDial, [dialId & 0xFF]);
+
+  static Uint8List otaStart([String url = '']) =>
+      frame(opOtaStart, utf8.encode(url));
+
+  static Uint8List calibrateImu() => frame(opCalibrateImu, const []);
+
+  static Uint8List pairFrontBoard() => frame(opPairFront, const []);
+
+  static Uint8List setAiConfig({
+    required bool enabled,
+    required String roleId,
+    required String toneId,
+    required bool longTermMemory,
+  }) =>
+      jsonFrame(opSetAiConfig, {
+        'enabled': enabled,
+        'role': roleId,
+        'tone': toneId,
+        'memory': longTermMemory,
+      });
+}
+
+class DeviceStatus {
+  final bool party;
+  final int flashMask;
+  final int dimMask;
+  final int brightness;
+  final int version;
+  final int chMask;
+  final int boards;
+
+  const DeviceStatus({
+    required this.party,
+    required this.flashMask,
+    required this.dimMask,
+    required this.brightness,
+    required this.version,
+    required this.chMask,
+    required this.boards,
+  });
+
+  static DeviceStatus? parse(List<int> p) {
+    if (p.length < 5) return null;
+    final ver = p[4];
+    if (p.length < 9) {
+      return DeviceStatus(
+        party: false,
+        flashMask: 0,
+        dimMask: 0,
+        brightness: 0,
+        version: ver,
+        chMask: 0,
+        boards: 0x03,
+      );
+    }
+    return DeviceStatus(
+      party: p[0] != 0,
+      flashMask: p[1],
+      dimMask: p[2],
+      brightness: p[3],
+      version: ver,
+      chMask: (p[5] << 24) | (p[6] << 16) | (p[7] << 8) | p[8],
+      boards: p.length >= 10 ? p[9] & 0x03 : 0x03,
+    );
+  }
+}
+
+/// 解析 0x21 旋钮遥测帧（UTF-8 JSON，便于固件端灵活扩展字段）。
+class TelemetryPacket {
+  final int? batteryPct;
+  final bool? charging;
+  final int? vehicleMv;
+  final bool? frontLinked;
+  final double? roll;
+  final double? pitch;
+  final int? dialId;
+  final int? lux;
+  final bool? night;
+  final bool? rain;
+  final String? knobFw;
+  final String? frontFw;
+
+  const TelemetryPacket({
+    this.batteryPct,
+    this.charging,
+    this.vehicleMv,
+    this.frontLinked,
+    this.roll,
+    this.pitch,
+    this.dialId,
+    this.lux,
+    this.night,
+    this.rain,
+    this.knobFw,
+    this.frontFw,
+  });
+
+  static TelemetryPacket? parse(List<int> payload) {
+    try {
+      final raw = jsonDecode(utf8.decode(payload));
+      if (raw is! Map<String, dynamic>) return null;
+      return TelemetryPacket(
+        batteryPct: (raw['bat'] as num?)?.toInt(),
+        charging: raw['chg'] is bool ? raw['chg'] as bool : null,
+        vehicleMv: (raw['vmv'] as num?)?.toInt(),
+        frontLinked: raw['flk'] is bool ? raw['flk'] as bool : null,
+        roll: (raw['roll'] as num?)?.toDouble(),
+        pitch: (raw['pitch'] as num?)?.toDouble(),
+        dialId: (raw['dial'] as num?)?.toInt(),
+        lux: (raw['lux'] as num?)?.toInt(),
+        night: raw['night'] is bool ? raw['night'] as bool : null,
+        rain: raw['rain'] is bool ? raw['rain'] as bool : null,
+        knobFw: raw['kfw'] as String?,
+        frontFw: raw['ffw'] as String?,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}

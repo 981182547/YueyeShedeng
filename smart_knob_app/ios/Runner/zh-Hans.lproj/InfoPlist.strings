@@ -1,0 +1,2 @@
+"NSBluetoothAlwaysUsageDescription" = "用于搜索并连接车上的越野射灯控制器，控制各组灯光的开关、亮度和工作模式。";
+"NSBluetoothPeripheralUsageDescription" = "用于搜索并连接车上的越野射灯控制器，控制各组灯光的开关、亮度和工作模式。";

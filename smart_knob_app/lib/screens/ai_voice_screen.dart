@@ -1,0 +1,982 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../models/knob_models.dart';
+import '../models/lamp.dart';
+import '../state/app_state.dart';
+import '../theme.dart';
+
+/// Tab 3：端云双模 AI 语音配置、角色人设、音色试听、长期记忆与套餐额度管理。
+class AiVoiceScreen extends StatelessWidget {
+  final AppState state;
+  const AiVoiceScreen({super.key, required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = state.s;
+    final zh = state.zh;
+    final q = state.aiQuota;
+    final onlineAi =
+        state.aiEnabled && state.wifiStatus.state == WifiConnState.connected;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
+      children: [
+        // 端云双模总开关卡片
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: state.aiEnabled
+                  ? AppColors.cyan.withValues(alpha: 0.45)
+                  : AppColors.border,
+            ),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                AppColors.cyan.withValues(alpha: state.aiEnabled ? 0.14 : 0.04),
+                AppColors.surface,
+              ],
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: AppColors.cyan.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.graphic_eq_rounded,
+                      color: AppColors.cyan,
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.aiOnlineTitle,
+                          style: const TextStyle(
+                            color: AppColors.textHi,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          s.aiOnlineSub,
+                          style: const TextStyle(
+                            color: AppColors.textLo,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: state.aiEnabled,
+                    onChanged: (v) => state.updateAiSettings(enabled: v),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  _Badge(
+                    icon: Icons.record_voice_over_rounded,
+                    text: s.wakeupWords,
+                    color: AppColors.cyan,
+                  ),
+                  _Badge(
+                    icon: onlineAi ? Icons.cloud_done_rounded : Icons.memory_rounded,
+                    text: onlineAi
+                        ? (zh ? '云端大模型在线' : 'Cloud AI Ready')
+                        : (zh ? '离线 CI1302 待命' : 'Offline CI1302'),
+                    color: onlineAi ? AppColors.online : AppColors.amber,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        // 模拟自然语义语音控灯测试
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.mic_rounded, size: 17, color: AppColors.accent),
+                  const SizedBox(width: 7),
+                  Text(
+                    s.quickVoiceTest,
+                    style: const TextStyle(
+                      color: AppColors.textHi,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _VoiceChip(
+                    label: zh ? '进营地只留氛围灯' : 'Camp ambient only',
+                    onTap: () => state.simulateVoiceCommand(
+                      zh ? '“小北同学，进营地了只留氛围灯”' : '“Camp mode, ambient only”',
+                      () => state.applyGroups(kGroupsAll, GroupAct.ambient),
+                      zh
+                          ? '好的，已切换全部 8 组为暖黄氛围灯。'
+                          : 'Done. Switched all 8 groups to amber ambient.',
+                    ),
+                  ),
+                  _VoiceChip(
+                    label: zh ? '顶灯调暗到 50%' : 'Roof lights 50%',
+                    onTap: () => state.simulateVoiceCommand(
+                      zh ? '“小北同学，顶灯调暗到 50%”' : '“Dim roof lights to 50%”',
+                      () {
+                        state.setBrightness(50, commit: true);
+                        state.applyGroups(1 << 3, GroupAct.white);
+                      },
+                      zh
+                          ? '收到，已点亮顶灯并将白光亮度调至 50%。'
+                          : 'Roof lights on at 50% brightness.',
+                    ),
+                  ),
+                  _VoiceChip(
+                    label: zh ? '打开娱乐模式' : 'Start party mode',
+                    onTap: () => state.simulateVoiceCommand(
+                      zh ? '“小北同学，打开娱乐模式”' : '“Enable party mode”',
+                      () {
+                        if (!state.party) state.toggleParty();
+                      },
+                      zh
+                          ? '娱乐模式已启动，8 组射灯轮流爆闪！'
+                          : 'Party mode active across all 8 groups!',
+                    ),
+                  ),
+                  _VoiceChip(
+                    label: zh ? '全部关闭' : 'Turn all off',
+                    onTap: () => state.simulateVoiceCommand(
+                      zh ? '“小北同学，把射灯全关了”' : '“Turn off all lights”',
+                      state.allOff,
+                      zh ? '已关闭全部外置射灯。' : 'All external lights turned off.',
+                    ),
+                  ),
+                ],
+              ),
+              if (state.lastVoiceTranscript.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.bg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        state.lastVoiceTranscript,
+                        style: const TextStyle(
+                          color: AppColors.textLo,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(
+                            Icons.auto_awesome,
+                            size: 14,
+                            color: AppColors.cyan,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              state.lastVoiceReply,
+                              style: const TextStyle(
+                                color: AppColors.textHi,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        // AI 角色人设 2×2
+        Text(
+          s.aiRoleTitle,
+          style: const TextStyle(
+            color: AppColors.textHi,
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 10),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: kAiRoles.length,
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            mainAxisSpacing: 10,
+            crossAxisSpacing: 10,
+            mainAxisExtent: 108,
+          ),
+          itemBuilder: (context, i) {
+            final r = kAiRoles[i];
+            final sel = r.id == state.aiRoleId;
+            return Material(
+              color: sel ? r.color.withValues(alpha: 0.14) : AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  state.updateAiSettings(roleId: r.id);
+                },
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: sel ? r.color : AppColors.border,
+                      width: sel ? 1.5 : 1,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(r.icon, size: 19, color: r.color),
+                          const Spacer(),
+                          if (sel)
+                            Icon(Icons.check_circle, size: 16, color: r.color),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        r.name(zh),
+                        style: const TextStyle(
+                          color: AppColors.textHi,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 3),
+                      Expanded(
+                        child: Text(
+                          r.desc(zh),
+                          style: const TextStyle(
+                            color: AppColors.textLo,
+                            fontSize: 10.5,
+                            height: 1.3,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 16),
+        // 播报音色
+        Text(
+          s.aiToneTitle,
+          style: const TextStyle(
+            color: AppColors.textHi,
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            children: [
+              for (var i = 0; i < kVoiceTones.length; i++) ...[
+                if (i > 0) const Divider(height: 1),
+                _ToneRow(
+                  tone: kVoiceTones[i],
+                  zh: zh,
+                  selected: state.aiToneId == kVoiceTones[i].id,
+                  playing: state.playingToneId == kVoiceTones[i].id,
+                  previewLabel: s.previewTone,
+                  stopLabel: s.stopPreview,
+                  onSelect: () {
+                    HapticFeedback.selectionClick();
+                    state.updateAiSettings(toneId: kVoiceTones[i].id);
+                  },
+                  onTogglePreview: () {
+                    HapticFeedback.selectionClick();
+                    state.toggleTonePreview(kVoiceTones[i].id);
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        // 长期对话记忆
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.psychology_rounded, size: 19, color: AppColors.online),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.aiMemoryTitle,
+                          style: const TextStyle(
+                            color: AppColors.textHi,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          s.aiMemorySub,
+                          style: const TextStyle(
+                            color: AppColors.textLo,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: q.longTermMemory,
+                    onChanged: (v) => state.updateAiSettings(longTermMemory: v),
+                  ),
+                ],
+              ),
+              if (q.longTermMemory && q.memorySummary(zh).isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceHi,
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Text(
+                    q.memorySummary(zh),
+                    style: const TextStyle(
+                      color: AppColors.textLo,
+                      fontSize: 11.5,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        // 套餐与 AI 用量额度
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.workspace_premium_rounded,
+                      size: 19, color: AppColors.amber),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      s.aiQuotaTitle,
+                      style: const TextStyle(
+                        color: AppColors.textHi,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${s.expireAt} ${q.expireDate}',
+                    style: const TextStyle(color: AppColors.textLo, fontSize: 11),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppColors.amber.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  q.planName(zh),
+                  style: const TextStyle(
+                    color: AppColors.amber,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              _QuotaBar(
+                label: s.todayUsage,
+                used: q.todayUsed,
+                limit: q.todayLimit,
+                color: AppColors.cyan,
+              ),
+              const SizedBox(height: 10),
+              _QuotaBar(
+                label: s.monthUsage,
+                used: q.monthUsed,
+                limit: q.monthLimit,
+                color: AppColors.online,
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => _showRedeemDialog(context),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.textHi,
+                        side: const BorderSide(color: AppColors.border),
+                        backgroundColor: AppColors.surfaceHi,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: const Icon(Icons.confirmation_number_outlined,
+                          size: 17, color: AppColors.amber),
+                      label: Text(
+                        s.redeemCode,
+                        style: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => _showPlansSheet(context),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.accent,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: const Icon(Icons.card_membership_rounded, size: 17),
+                      label: Text(
+                        s.viewPlans,
+                        style: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showRedeemDialog(BuildContext context) async {
+    final ctrl = TextEditingController();
+    final s = state.s;
+    final zh = state.zh;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text(s.redeemCode, style: const TextStyle(fontSize: 16)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.characters,
+          decoration: InputDecoration(
+            hintText: zh ? '例如：AURORA-2027-8888' : 'e.g. AURORA-2027-8888',
+            filled: true,
+            fillColor: AppColors.surfaceHi,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: AppColors.border),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(s.cancel),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final ok = await state.redeemActivationCode(ctrl.text);
+              if (ok && ctx.mounted) Navigator.pop(ctx);
+            },
+            child: Text(s.confirm),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+  }
+
+  Future<void> _showPlansSheet(BuildContext context) {
+    final s = state.s;
+    final zh = state.zh;
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                s.planModalTitle,
+                style: const TextStyle(
+                  color: AppColors.textHi,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: _PlanCard(
+                      title: zh ? '畅聊月卡' : 'Monthly',
+                      price: zh ? '¥19 / 月' : r'$2.99 / mo',
+                      desc: zh ? '1,500 次/月 · 全音色' : '1,500 req/mo · All voices',
+                      highlight: false,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _PlanCard(
+                      title: zh ? '尊享年卡' : 'Annual',
+                      price: zh ? '¥168 / 年' : r'$24.99 / yr',
+                      desc: zh ? '2,000 次/月 · 长期记忆' : '2,000 req/mo · Memory',
+                      badge: zh ? '省 26%' : 'SAVE 26%',
+                      highlight: true,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceHi,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.info_outline, size: 16, color: AppColors.cyan),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        s.planModalNote,
+                        style: const TextStyle(
+                          color: AppColors.textLo,
+                          fontSize: 11.5,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _showRedeemDialog(context);
+                  },
+                  child: Text(s.redeemCode),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Badge extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final Color color;
+
+  const _Badge({required this.icon, required this.text, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: color),
+          const SizedBox(width: 4),
+          Text(
+            text,
+            style: TextStyle(
+              color: color,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VoiceChip extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+
+  const _VoiceChip({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return ActionChip(
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      avatar: const Icon(Icons.play_arrow_rounded, size: 16, color: AppColors.cyan),
+      label: Text(
+        label,
+        style: const TextStyle(color: AppColors.textHi, fontSize: 12),
+      ),
+      backgroundColor: AppColors.surfaceHi,
+      side: const BorderSide(color: AppColors.border),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+    );
+  }
+}
+
+class _ToneRow extends StatelessWidget {
+  final VoiceTone tone;
+  final bool zh;
+  final bool selected;
+  final bool playing;
+  final String previewLabel;
+  final String stopLabel;
+  final VoidCallback onSelect;
+  final VoidCallback onTogglePreview;
+
+  const _ToneRow({
+    required this.tone,
+    required this.zh,
+    required this.selected,
+    required this.playing,
+    required this.previewLabel,
+    required this.stopLabel,
+    required this.onSelect,
+    required this.onTogglePreview,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onSelect,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          children: [
+            Icon(
+              selected ? Icons.radio_button_checked : Icons.radio_button_off,
+              size: 19,
+              color: selected ? AppColors.cyan : AppColors.textLo,
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          tone.name(zh),
+                          style: const TextStyle(
+                            color: AppColors.textHi,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceHi,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          tone.langTag,
+                          style: const TextStyle(
+                            color: AppColors.textLo,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    tone.sample(zh),
+                    style: const TextStyle(
+                      color: AppColors.textLo,
+                      fontSize: 11,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton.icon(
+              onPressed: onTogglePreview,
+              style: TextButton.styleFrom(
+                backgroundColor: playing
+                    ? AppColors.cyan.withValues(alpha: 0.2)
+                    : AppColors.surfaceHi,
+                foregroundColor: playing ? AppColors.cyan : AppColors.textHi,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: Icon(
+                playing ? Icons.stop_rounded : Icons.volume_up_rounded,
+                size: 15,
+              ),
+              label: Text(
+                playing ? stopLabel : previewLabel,
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QuotaBar extends StatelessWidget {
+  final String label;
+  final int used;
+  final int limit;
+  final Color color;
+
+  const _QuotaBar({
+    required this.label,
+    required this.used,
+    required this.limit,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final ratio = limit > 0 ? (used / limit).clamp(0.0, 1.0) : 0.0;
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              label,
+              style: const TextStyle(color: AppColors.textLo, fontSize: 12),
+            ),
+            Text(
+              '$used / $limit',
+              style: const TextStyle(
+                color: AppColors.textHi,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 5),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: LinearProgressIndicator(
+            value: ratio,
+            minHeight: 7,
+            backgroundColor: AppColors.surfaceHi,
+            color: ratio > 0.85 ? AppColors.accent : color,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PlanCard extends StatelessWidget {
+  final String title;
+  final String price;
+  final String desc;
+  final String? badge;
+  final bool highlight;
+
+  const _PlanCard({
+    required this.title,
+    required this.price,
+    required this.desc,
+    this.badge,
+    required this.highlight,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: highlight
+            ? AppColors.accent.withValues(alpha: 0.14)
+            : AppColors.surfaceHi,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: highlight ? AppColors.accent : AppColors.border,
+          width: highlight ? 1.5 : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  color: AppColors.textHi,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              if (badge != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                  decoration: BoxDecoration(
+                    color: AppColors.accent,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    badge!,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            price,
+            style: TextStyle(
+              color: highlight ? AppColors.amber : AppColors.textHi,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            desc,
+            style: const TextStyle(color: AppColors.textLo, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+}

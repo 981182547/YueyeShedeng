@@ -1,0 +1,102 @@
+import 'dart:convert';
+import 'dart:io';
+
+import '../models/knob_models.dart';
+
+/// 对接 Python FastAPI 后台的轻量 HTTP 客户端。
+///
+/// 直接复用标准库 dart:io HttpClient，不引入额外第三方网络依赖。
+/// 后端未部署或处于「模拟演示模式」时由 AppState 自动接管本地演示数据。
+class CloudApi {
+  String baseUrl;
+  String? authToken;
+
+  CloudApi({
+    this.baseUrl = 'https://api.auroraspotlight.example.com',
+    this.authToken,
+  });
+
+  Uri _uri(String path, [Map<String, String>? query]) {
+    final clean = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    return Uri.parse('$clean$path').replace(queryParameters: query);
+  }
+
+  Future<Map<String, dynamic>> _request(
+    String method,
+    String path, {
+    Map<String, Object?>? body,
+    Map<String, String>? query,
+  }) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final req = await client.openUrl(method, _uri(path, query));
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (authToken != null && authToken!.isNotEmpty) {
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $authToken');
+      }
+      if (body != null) {
+        req.headers.contentType = ContentType.json;
+        req.add(utf8.encode(jsonEncode(body)));
+      }
+      final resp = await req.close().timeout(const Duration(seconds: 8));
+      final text = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw HttpException('HTTP ${resp.statusCode}: $text');
+      }
+      final decoded = jsonDecode(text);
+      return decoded is Map<String, dynamic> ? decoded : {'data': decoded};
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 查询设备 AI 语音额度与套餐状态：GET /api/v1/devices/{id}/quota
+  Future<AiQuota> fetchQuota(String deviceId) async {
+    final d = await _request('GET', '/api/v1/devices/$deviceId/quota');
+    return AiQuota(
+      planNameZh: (d['plan_name_zh'] as String?) ?? '基础套餐',
+      planNameEn: (d['plan_name_en'] as String?) ?? 'Standard Plan',
+      expireDate: (d['expire_date'] as String?) ?? '2027-12-08',
+      todayUsed: (d['today_used'] as num?)?.toInt() ?? 0,
+      todayLimit: (d['today_limit'] as num?)?.toInt() ?? 100,
+      monthUsed: (d['month_used'] as num?)?.toInt() ?? 0,
+      monthLimit: (d['month_limit'] as num?)?.toInt() ?? 2000,
+      longTermMemory: (d['memory_enabled'] as bool?) ?? true,
+      memorySummaryZh: (d['memory_zh'] as String?) ?? '',
+      memorySummaryEn: (d['memory_en'] as String?) ?? '',
+    );
+  }
+
+  /// 同步 AI 角色 / 音色 / 记忆设置：PUT /api/v1/devices/{id}/ai-config
+  Future<void> updateAiConfig({
+    required String deviceId,
+    required bool enabled,
+    required String roleId,
+    required String toneId,
+    required bool longTermMemory,
+  }) async {
+    await _request('PUT', '/api/v1/devices/$deviceId/ai-config', body: {
+      'enabled': enabled,
+      'role_id': roleId,
+      'tone_id': toneId,
+      'memory_enabled': longTermMemory,
+    });
+  }
+
+  /// 激活码（卡密）兑换续期：POST /api/v1/devices/{id}/redeem
+  Future<Map<String, dynamic>> redeemCode(String deviceId, String code) =>
+      _request('POST', '/api/v1/devices/$deviceId/redeem', body: {'code': code});
+
+  /// 检查最新固件版本：GET /api/v1/ota/latest?current=2.0.1
+  Future<Map<String, dynamic>> checkOta(String currentFw) =>
+      _request('GET', '/api/v1/ota/latest', query: {'current': currentFw});
+
+  /// 绑定设备：POST /api/v1/devices/bind
+  Future<void> bindDevice(String deviceId, String alias) =>
+      _request('POST', '/api/v1/devices/bind', body: {
+        'device_id': deviceId,
+        'alias': alias,
+      });
+}
