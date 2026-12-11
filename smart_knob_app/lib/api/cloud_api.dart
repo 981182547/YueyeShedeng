@@ -15,6 +15,7 @@ class CloudApi {
   );
   String baseUrl;
   String? authToken;
+  void Function()? onUnauthorized;
 
   CloudApi({this.baseUrl = productUrl, this.authToken});
 
@@ -64,6 +65,11 @@ class CloudApi {
       final resp = await req.close().timeout(timeout);
       final text = await resp.transform(utf8.decoder).join().timeout(timeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        if (resp.statusCode == 401 &&
+            req.headers.value(HttpHeaders.authorizationHeader) ==
+                'Bearer $authToken') {
+          onUnauthorized?.call();
+        }
         throw HttpException('HTTP ${resp.statusCode}: $text');
       }
       final decoded = jsonDecode(text);

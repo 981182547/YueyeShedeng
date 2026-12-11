@@ -656,6 +656,8 @@ void Report() {
   cJSON_AddNumberToObject(telemetry, "auth_version", 1);
   cJSON_AddBoolToObject(telemetry, "activated", activated);
   cJSON_AddBoolToObject(telemetry, "local_authorized", local_authorized);
+  cJSON_AddBoolToObject(telemetry, "pairing_open",
+                        esp_timer_get_time() < pairing_until);
   const char *setup = !factory_ready ? "设备未出厂登记，请联系售后"
                       : !wifi_up     ? "请选择 Wi-Fi 并输入密码"
                       : !activated   ? "网络已连接，正在激活设备"

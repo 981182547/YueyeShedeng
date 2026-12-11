@@ -48,6 +48,9 @@ jobs:
       - name: 静态检查
         run: flutter analyze --no-fatal-infos
 
+      - name: 绑定中断恢复检查
+        run: dart run tool/test_binding_policy.dart
+
       - name: 编译分 ABI APK
         shell: bash
         run: |

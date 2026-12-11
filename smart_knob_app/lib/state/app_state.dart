@@ -13,6 +13,7 @@ import '../ble/ble_manager.dart';
 import '../ble/protocol.dart';
 import '../i18n/strings.dart';
 import '../models/knob_models.dart';
+import '../models/binding_policy.dart';
 import '../models/lamp.dart';
 import '../theme.dart';
 
@@ -28,6 +29,9 @@ class AppState extends ChangeNotifier {
 
   AppState(this.prefs) {
     api = CloudApi();
+    api.onUnauthorized = () {
+      _credentialExpires = 0;
+    };
     _audioCompleted = _audioPlayer.onPlayerComplete.listen((_) {
       if (_disposed) return;
       playingToneId = null;
@@ -371,10 +375,14 @@ class AppState extends ChangeNotifier {
         );
         _localNonce = nonce;
       }
-      final renew =
-          api.authToken == null ||
-          _credentialExpires <
-              DateTime.now().millisecondsSinceEpoch ~/ 1000 + 7 * 86400;
+      final renew = BindingPolicy.needsVerification(
+        hasToken: api.authToken != null,
+        expiresAt: _credentialExpires,
+        now: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        deviceBound: raw['bound'] == true,
+        localAuthorized: raw['local_authorized'] == true,
+        pairingOpen: raw['pairing_open'] == true,
+      );
       if (raw['activated'] == true &&
           renew &&
           !_bindingInFlight &&
