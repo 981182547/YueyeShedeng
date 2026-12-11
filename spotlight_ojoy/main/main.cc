@@ -648,7 +648,7 @@ void Report() {
                        uint8_t(snapshot.mask >> 8), uint8_t(snapshot.mask), 3});
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-test-0.3.0");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-test-0.3.1");
   cJSON_AddBoolToObject(telemetry, "flk", false);
   cJSON_AddNumberToObject(telemetry, "caps", 1);
   cJSON_AddBoolToObject(telemetry, "test", true);

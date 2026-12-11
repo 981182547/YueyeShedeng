@@ -146,6 +146,8 @@ void OJoyBle::Start(
   characteristics[0].access_cb = Access;
   characteristics[0].flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC;
   characteristics[1].uuid = &tx.u;
+  // NimBLE validates access_cb for every characteristic, including notify-only.
+  characteristics[1].access_cb = Access;
   characteristics[1].flags = BLE_GATT_CHR_F_NOTIFY;
   characteristics[1].val_handle = &tx_handle;
   services[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
@@ -153,6 +155,8 @@ void OJoyBle::Start(
   services[0].characteristics = characteristics;
   ESP_ERROR_CHECK(ble_gatts_count_cfg(services));
   ESP_ERROR_CHECK(ble_gatts_add_svcs(services));
+  ESP_LOGI("SPOTLIGHT-BLE",
+           "UART GATT registered; encrypted RX and notify TX ready");
   ble_hs_cfg.sync_cb = [] {
     if (ble_hs_id_infer_auto(0, &address_type) == 0)
       Advertise();
