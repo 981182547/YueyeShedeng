@@ -1,4 +1,6 @@
-import '../lib/models/binding_policy.dart';
+import 'dart:io';
+
+import 'package:smart_knob_app/models/binding_policy.dart';
 
 void main() {
   const now = 1000000;
@@ -36,5 +38,5 @@ void main() {
     'A revoked phone cannot automatically take over',
   );
   expect(check(expires: 0), 'A rejected cloud session is verified again');
-  print('BINDING_RECOVERY_TESTS_PASSED');
+  stdout.writeln('BINDING_RECOVERY_TESTS_PASSED');
 }
