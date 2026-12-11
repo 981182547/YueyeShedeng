@@ -489,7 +489,7 @@ void ControlTask(void *) {
 void NetworkTask(void *) {
   int retry = 0;
   int failures = 0;
-  int64_t next_activation = 0, offline_since = 0;
+  int64_t next_activation = 0, offline_since = 0, last_ping = 0;
   while (true) {
     if (!wifi_up) {
       if (++retry % 5 == 0)
@@ -524,9 +524,14 @@ void NetworkTask(void *) {
       reconnect = true;
       offline_since = esp_timer_get_time();
     }
-    if (ws_up)
+    if (ws_up) {
       offline_since = esp_timer_get_time();
-    else if (offline_since && esp_timer_get_time() - offline_since > 45000000) {
+      if (offline_since - last_ping > 30000000) {
+        SendText("{\"type\":\"ping\"}");
+        last_ping = offline_since;
+      }
+    } else if (offline_since &&
+               esp_timer_get_time() - offline_since > 45000000) {
       activated = false;
       offline_since = 0;
       continue;

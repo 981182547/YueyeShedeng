@@ -20,7 +20,7 @@ from .voice import voice_chat
 
 router = APIRouter(tags=["Hardware Voice"])
 logger = logging.getLogger(__name__)
-_online: set[str] = set()
+_online: dict[str, 'Session'] = {}
 
 
 class Session:
@@ -163,14 +163,19 @@ async def voice_socket(ws: WebSocket):
     if not test_access and principal(token, hardware=True) != device_id:
         await ws.close(code=1008)
         return
-    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", device_id) or device_id in _online or len(_online) >= 8:
+    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", device_id) or (device_id not in _online and len(_online) >= 128):
         await ws.close(code=1008)
         return
-    await ws.accept()
-    session = None
-    _online.add(device_id)
+    previous = _online.get(device_id)
+    session = Session(ws, device_id)
+    # Reserve before awaiting so simultaneous connections cannot claim the same slot.
+    _online[device_id] = session
     try:
-        session = Session(ws, device_id)
+        if previous:
+            await previous.stop_job()
+            with suppress(Exception):
+                await previous.ws.close(code=1012)
+        await ws.accept()
         hello = await asyncio.wait_for(ws.receive_json(), 10)
         params = hello.get("audio_params", {})
         if hello.get("type") != "hello" or hello.get("version") != 1 or params.get("format") != "pcm" or params.get("sample_rate") != 16000 or params.get("channels") != 1:
@@ -193,6 +198,7 @@ async def voice_socket(ws: WebSocket):
         with suppress(Exception):
             await ws.close(code=1011)
     finally:
-        _online.discard(device_id)
+        if _online.get(device_id) is session:
+            _online.pop(device_id, None)
         if session:
             await session.stop_job()

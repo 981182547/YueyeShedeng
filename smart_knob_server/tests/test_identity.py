@@ -103,5 +103,21 @@ class IdentityTests(unittest.TestCase):
         from fastapi import HTTPException
         with self.assertRaises(HTTPException): identity.limited('test-limit')
 
+    def test_restart_replaces_stale_socket_without_waiting_for_idle_timeout(self):
+        token = self.complete(self.challenge()).json()['access_token']
+        hello = {'type':'hello','version':1,'audio_params':{'format':'pcm','sample_rate':16000,'channels':1}}
+        with patch.object(hw, 'settings', replace(hw.settings, enable_test_access=False)):
+            with self.client.websocket_connect('/api/v1/hardware/voice', headers={'Authorization':'Bearer '+token, 'Device-Id':MAC}) as old:
+                old.send_json(hello)
+                self.assertEqual(old.receive_json()['type'], 'hello')
+                fresh_token = self.complete(self.challenge()).json()['access_token']
+                with self.client.websocket_connect('/api/v1/hardware/voice', headers={'Authorization':'Bearer '+fresh_token, 'Device-Id':MAC}) as new:
+                    new.send_json(hello)
+                    self.assertEqual(new.receive_json()['type'], 'hello')
+                    with self.assertRaises(WebSocketDisconnect): old.receive_json()
+                    self.assertIsNotNone(hw._online.get(MAC))
+                    new.send_json({'type':'abort'})
+                    self.assertEqual(new.receive_json()['state'], 'stop')
+
 
 if __name__ == '__main__': unittest.main()
