@@ -13,7 +13,7 @@ class Protocol {
   static const rxUuid = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // App -> 设备
   static const txUuid = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // 设备 -> App Notify
 
-  static const deviceNames = ['Aurora-Knob', 'OffRoad-Light'];
+  static const deviceNames = ['Aurora-Knob', 'OffRoad-Light', 'Aurora-Camp'];
   static const magic = 0xA5;
 
   /// 支持的固件协议版本：20 = 2.0 经典控制板，21 = 2.0 智能语音旋钮。
@@ -39,12 +39,18 @@ class Protocol {
   static const opPairFront = 0x38;     // [] 触发车内 S3 与前舱 C3 BLE 配对
   static const opSetAiConfig = 0x39;   // UTF-8 JSON: {"enabled":true,"role":"...","tone":"...","memory":true}
 
+  // ---- 露营电机控制盒指令（App -> 设备，选配模块） ----
+  static const opMotorJog = 0x40;      // [ch(0=顶帐 1=侧帐 2=车尾), dir(0=停 1=展开 2=收回)] 点动心跳350ms
+  static const opMotorStopAll = 0x41;  // [] 三路电机紧急全停
+  static const opPairRear = 0x42;      // [] 触发车内 S3 与车尾 C3 电机盒 BLE 配对
+
   // ---- 设备主动上报（Notify） ----
   static const opStatus = 0x20;       // [party, flash, dim, bright, ver, m3, m2, m1, m0, boards]
-  static const opTelemetry = 0x21;    // JSON 或 12B 定长：电量/充电/前舱链路/电瓶mV/roll/pitch/dialId/lux/night/rain
+  static const opTelemetry = 0x21;    // JSON：电量/充电/前舱与车尾链路/caps/电瓶mV/roll/pitch/dial/lux/night/rain
   static const opWifiScanResp = 0x31; // UTF-8 JSON list: [{"s":"SSID","r":-52,"e":1}, ...]
   static const opWifiState = 0x33;    // UTF-8 JSON: {"st":2,"s":"SSID","r":-50,"ip":"192.168.43.12"}
   static const opOtaProgress = 0x36;  // [phase, progress 0~100]
+  static const opMotorStatus = 0x43;  // UTF-8 JSON: {"park":true,"busy":-1,"dir":0,"lim":0,"cur":0,"sec":0}
 
   static Uint8List frame(int op, List<int> payload) {
     final len = payload.length;
@@ -104,6 +110,13 @@ class Protocol {
   static Uint8List calibrateImu() => frame(opCalibrateImu, const []);
 
   static Uint8List pairFrontBoard() => frame(opPairFront, const []);
+
+  static Uint8List motorJog(int ch, int dir) =>
+      frame(opMotorJog, [ch & 0xFF, dir & 0xFF]);
+
+  static Uint8List motorStopAll() => frame(opMotorStopAll, const []);
+
+  static Uint8List pairRearBoard() => frame(opPairRear, const []);
 
   static Uint8List setAiConfig({
     required bool enabled,
@@ -170,6 +183,9 @@ class TelemetryPacket {
   final bool? charging;
   final int? vehicleMv;
   final bool? frontLinked;
+  final bool? rearLinked;
+  final int? caps;
+  final bool? parked;
   final double? roll;
   final double? pitch;
   final int? dialId;
@@ -178,12 +194,16 @@ class TelemetryPacket {
   final bool? rain;
   final String? knobFw;
   final String? frontFw;
+  final String? rearFw;
 
   const TelemetryPacket({
     this.batteryPct,
     this.charging,
     this.vehicleMv,
     this.frontLinked,
+    this.rearLinked,
+    this.caps,
+    this.parked,
     this.roll,
     this.pitch,
     this.dialId,
@@ -192,6 +212,7 @@ class TelemetryPacket {
     this.rain,
     this.knobFw,
     this.frontFw,
+    this.rearFw,
   });
 
   static TelemetryPacket? parse(List<int> payload) {
@@ -203,6 +224,9 @@ class TelemetryPacket {
         charging: raw['chg'] is bool ? raw['chg'] as bool : null,
         vehicleMv: (raw['vmv'] as num?)?.toInt(),
         frontLinked: raw['flk'] is bool ? raw['flk'] as bool : null,
+        rearLinked: raw['rlk'] is bool ? raw['rlk'] as bool : null,
+        caps: (raw['caps'] as num?)?.toInt(),
+        parked: raw['park'] is bool ? raw['park'] as bool : null,
         roll: (raw['roll'] as num?)?.toDouble(),
         pitch: (raw['pitch'] as num?)?.toDouble(),
         dialId: (raw['dial'] as num?)?.toInt(),
@@ -211,6 +235,43 @@ class TelemetryPacket {
         rain: raw['rain'] is bool ? raw['rain'] as bool : null,
         knobFw: raw['kfw'] as String?,
         frontFw: raw['ffw'] as String?,
+        rearFw: raw['rfw'] as String?,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// 解析 0x43 车尾露营电机状态上报帧（UTF-8 JSON）。
+class MotorStatusPacket {
+  final bool? parked;
+  final int? activeCh;
+  final int? activeDir;
+  final int? limitMask;
+  final int? currentMa;
+  final int? runSeconds;
+
+  const MotorStatusPacket({
+    this.parked,
+    this.activeCh,
+    this.activeDir,
+    this.limitMask,
+    this.currentMa,
+    this.runSeconds,
+  });
+
+  static MotorStatusPacket? parse(List<int> payload) {
+    try {
+      final raw = jsonDecode(utf8.decode(payload));
+      if (raw is! Map<String, dynamic>) return null;
+      return MotorStatusPacket(
+        parked: raw['park'] is bool ? raw['park'] as bool : null,
+        activeCh: (raw['busy'] as num?)?.toInt(),
+        activeDir: (raw['dir'] as num?)?.toInt(),
+        limitMask: (raw['lim'] as num?)?.toInt(),
+        currentMa: (raw['cur'] as num?)?.toInt(),
+        runSeconds: (raw['sec'] as num?)?.toInt(),
       );
     } catch (_) {
       return null;

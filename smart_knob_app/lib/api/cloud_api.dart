@@ -28,6 +28,7 @@ class CloudApi {
     String path, {
     Map<String, Object?>? body,
     Map<String, String>? query,
+    Duration timeout = const Duration(seconds: 8),
   }) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
@@ -40,8 +41,8 @@ class CloudApi {
         req.headers.contentType = ContentType.json;
         req.add(utf8.encode(jsonEncode(body)));
       }
-      final resp = await req.close().timeout(const Duration(seconds: 8));
-      final text = await resp.transform(utf8.decoder).join();
+      final resp = await req.close().timeout(timeout);
+      final text = await resp.transform(utf8.decoder).join().timeout(timeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw HttpException('HTTP ${resp.statusCode}: $text');
       }
@@ -77,26 +78,97 @@ class CloudApi {
     required String toneId,
     required bool longTermMemory,
   }) async {
-    await _request('PUT', '/api/v1/devices/$deviceId/ai-config', body: {
-      'enabled': enabled,
-      'role_id': roleId,
-      'tone_id': toneId,
-      'memory_enabled': longTermMemory,
-    });
+    await _request(
+      'PUT',
+      '/api/v1/devices/$deviceId/ai-config',
+      body: {
+        'enabled': enabled,
+        'role_id': roleId,
+        'tone_id': toneId,
+        'memory_enabled': longTermMemory,
+      },
+    );
   }
 
   /// 激活码（卡密）兑换续期：POST /api/v1/devices/{id}/redeem
   Future<Map<String, dynamic>> redeemCode(String deviceId, String code) =>
-      _request('POST', '/api/v1/devices/$deviceId/redeem', body: {'code': code});
+      _request(
+        'POST',
+        '/api/v1/devices/$deviceId/redeem',
+        body: {'code': code},
+      );
 
-  /// 检查最新固件版本：GET /api/v1/ota/latest?current=2.0.1
-  Future<Map<String, dynamic>> checkOta(String currentFw) =>
-      _request('GET', '/api/v1/ota/latest', query: {'current': currentFw});
+  /// 检查最新固件版本：GET /api/v1/ota/latest?current=2.0.1&board=knob
+  Future<Map<String, dynamic>> checkOta(
+    String currentFw, {
+    String board = 'knob',
+  }) => _request(
+    'GET',
+    '/api/v1/ota/latest',
+    query: {'current': currentFw, 'board': board},
+  );
 
-  /// 绑定设备：POST /api/v1/devices/bind
-  Future<void> bindDevice(String deviceId, String alias) =>
-      _request('POST', '/api/v1/devices/bind', body: {
+  /// 绑定设备及模块能力：POST /api/v1/devices/bind
+  Future<void> bindDevice(
+    String deviceId,
+    String alias, {
+    bool? hasCampModule,
+  }) {
+    final body = <String, Object?>{'device_id': deviceId, 'alias': alias};
+    if (hasCampModule != null) body['has_camp_module'] = hasCampModule;
+    return _request('POST', '/api/v1/devices/bind', body: body);
+  }
+
+  /// 同步设备选配模块（纯射灯 vs 含露营电机盒）：PUT /api/v1/devices/{id}/modules
+  Future<void> updateModules(String deviceId, {required bool hasCampModule}) =>
+      _request(
+        'PUT',
+        '/api/v1/devices/$deviceId/modules',
+        body: {'has_camp_module': hasCampModule},
+      );
+
+  /// 发送多轮记忆 AI 对话与控灯意图请求：POST /api/v1/voice/chat
+  Future<Map<String, dynamic>> sendVoiceChat({
+    required String deviceId,
+    required String text,
+    Map<String, Object?>? context,
+  }) {
+    final body = <String, Object?>{'device_id': deviceId, 'text': text};
+    if (context != null) body['context'] = context;
+    return _request(
+      'POST',
+      '/api/v1/voice/chat',
+      body: body,
+      timeout: const Duration(seconds: 90),
+    );
+  }
+
+  /// 合成试听或回复音频，密钥始终保存在服务器端。
+  Future<String> synthesizeSpeech({
+    required String deviceId,
+    required String toneId,
+    required String language,
+    String? text,
+  }) async {
+    final result = await _request(
+      'POST',
+      '/api/v1/voice/tts',
+      body: {
         'device_id': deviceId,
-        'alias': alias,
-      });
+        'tone_id': toneId,
+        'language': language,
+        'text': ?text,
+      },
+      timeout: const Duration(seconds: 40),
+    );
+    final url = result['audio_url'] as String?;
+    if (url == null || Uri.tryParse(url)?.scheme != 'https') {
+      throw const FormatException('Invalid speech audio URL');
+    }
+    return url;
+  }
+
+  /// 清空设备对话记忆：DELETE /api/v1/devices/{id}/memory
+  Future<void> clearMemory(String deviceId) =>
+      _request('DELETE', '/api/v1/devices/$deviceId/memory');
 }

@@ -5,6 +5,7 @@ import '../state/app_state.dart';
 import '../theme.dart';
 import '../widgets/device_picker.dart';
 import 'ai_voice_screen.dart';
+import 'camp_screen.dart';
 import 'device_screen.dart';
 import 'dials_screen.dart';
 import 'lights_screen.dart';
@@ -22,6 +23,22 @@ class _MainShellState extends State<MainShell> {
   int _tab = 0;
 
   @override
+  void initState() {
+    super.initState();
+    widget.state.onNavigateTab = (idx) {
+      if (!mounted) return;
+      final maxIdx = widget.state.hasCampModule ? 4 : 3;
+      setState(() => _tab = idx.clamp(0, maxIdx));
+    };
+  }
+
+  @override
+  void dispose() {
+    widget.state.onNavigateTab = null;
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final st = widget.state;
     return ListenableBuilder(
@@ -29,6 +46,49 @@ class _MainShellState extends State<MainShell> {
       builder: (context, _) {
         final s = st.s;
         final tel = st.telemetry;
+        final hasCamp = st.hasCampModule;
+        final pages = <Widget>[
+          LightsScreen(state: st),
+          if (hasCamp) CampScreen(state: st),
+          DialsScreen(state: st),
+          AiVoiceScreen(state: st),
+          DeviceScreen(state: st),
+        ];
+        final destinations = <NavigationDestination>[
+          NavigationDestination(
+            icon: const Icon(Icons.lightbulb_outline_rounded),
+            selectedIcon:
+                const Icon(Icons.lightbulb_rounded, color: AppColors.accent),
+            label: s.tabLights,
+          ),
+          if (hasCamp)
+            NavigationDestination(
+              icon: const Icon(Icons.holiday_village_outlined),
+              selectedIcon: const Icon(Icons.holiday_village_rounded,
+                  color: AppColors.accent),
+              label: s.tabCamp,
+            ),
+          NavigationDestination(
+            icon: const Icon(Icons.watch_outlined),
+            selectedIcon:
+                const Icon(Icons.watch_rounded, color: AppColors.accent),
+            label: s.tabDials,
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.graphic_eq_outlined),
+            selectedIcon: const Icon(Icons.graphic_eq_rounded,
+                color: AppColors.accent),
+            label: s.tabAi,
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.settings_input_component_outlined),
+            selectedIcon: const Icon(Icons.settings_input_component_rounded,
+                color: AppColors.accent),
+            label: s.tabDevice,
+          ),
+        ];
+        final safeTab = _tab.clamp(0, pages.length - 1);
+        final deviceTabIdx = pages.length - 1;
         final bleDot = st.demoMode
             ? AppColors.cyan
             : switch (st.conn) {
@@ -101,7 +161,7 @@ class _MainShellState extends State<MainShell> {
               // 旋钮电量（连接后展示）
               if (st.isConnected) ...[
                 _TopChip(
-                  onTap: () => setState(() => _tab = 3),
+                  onTap: () => setState(() => _tab = deviceTabIdx),
                   bg: AppColors.surface,
                   border: AppColors.border,
                   child: Row(
@@ -245,13 +305,8 @@ class _MainShellState extends State<MainShell> {
                 ),
               Expanded(
                 child: IndexedStack(
-                  index: _tab,
-                  children: [
-                    LightsScreen(state: st),
-                    DialsScreen(state: st),
-                    AiVoiceScreen(state: st),
-                    DeviceScreen(state: st),
-                  ],
+                  index: safeTab,
+                  children: pages,
                 ),
               ),
             ],
@@ -264,38 +319,14 @@ class _MainShellState extends State<MainShell> {
               height: 64,
               backgroundColor: AppColors.surface,
               indicatorColor: AppColors.accent.withValues(alpha: 0.18),
-              selectedIndex: _tab,
+              selectedIndex: safeTab,
               onDestinationSelected: (i) {
                 HapticFeedback.selectionClick();
+                if (st.camp.isMoving) st.stopMotorJog();
                 setState(() => _tab = i);
               },
               labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-              destinations: [
-                NavigationDestination(
-                  icon: const Icon(Icons.lightbulb_outline_rounded),
-                  selectedIcon:
-                      const Icon(Icons.lightbulb_rounded, color: AppColors.accent),
-                  label: s.tabLights,
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.watch_outlined),
-                  selectedIcon:
-                      const Icon(Icons.watch_rounded, color: AppColors.accent),
-                  label: s.tabDials,
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.graphic_eq_outlined),
-                  selectedIcon: const Icon(Icons.graphic_eq_rounded,
-                      color: AppColors.accent),
-                  label: s.tabAi,
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.settings_input_component_outlined),
-                  selectedIcon: const Icon(Icons.settings_input_component_rounded,
-                      color: AppColors.accent),
-                  label: s.tabDevice,
-                ),
-              ],
+              destinations: destinations,
             ),
           ),
         );

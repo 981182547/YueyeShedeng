@@ -6,10 +6,33 @@ import '../models/lamp.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 
-/// Tab 3：端云双模 AI 语音配置、角色人设、音色试听、长期记忆与套餐额度管理。
-class AiVoiceScreen extends StatelessWidget {
+/// Tab 3：端云双模 AI 语音配置、实时多轮记忆对话测试、角色人设、音色试听与套餐额度管理。
+class AiVoiceScreen extends StatefulWidget {
   final AppState state;
   const AiVoiceScreen({super.key, required this.state});
+
+  @override
+  State<AiVoiceScreen> createState() => _AiVoiceScreenState();
+}
+
+class _AiVoiceScreenState extends State<AiVoiceScreen> {
+  final _chatCtrl = TextEditingController();
+
+  AppState get state => widget.state;
+
+  @override
+  void dispose() {
+    _chatCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sendChat() async {
+    final text = _chatCtrl.text.trim();
+    if (text.isEmpty) return;
+    _chatCtrl.clear();
+    FocusScope.of(context).unfocus();
+    await state.sendVoiceText(text);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -101,7 +124,9 @@ class AiVoiceScreen extends StatelessWidget {
                     color: AppColors.cyan,
                   ),
                   _Badge(
-                    icon: onlineAi ? Icons.cloud_done_rounded : Icons.memory_rounded,
+                    icon: onlineAi
+                        ? Icons.cloud_done_rounded
+                        : Icons.memory_rounded,
                     text: onlineAi
                         ? (zh ? '云端大模型在线' : 'Cloud AI Ready')
                         : (zh ? '离线 CI1302 待命' : 'Offline CI1302'),
@@ -126,7 +151,11 @@ class AiVoiceScreen extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.mic_rounded, size: 17, color: AppColors.accent),
+                  const Icon(
+                    Icons.mic_rounded,
+                    size: 17,
+                    color: AppColors.accent,
+                  ),
                   const SizedBox(width: 7),
                   Text(
                     s.quickVoiceTest,
@@ -186,6 +215,80 @@ class AiVoiceScreen extends StatelessWidget {
                       zh ? '已关闭全部外置射灯。' : 'All external lights turned off.',
                     ),
                   ),
+                  if (state.hasCampModule)
+                    _VoiceChip(
+                      label: zh ? '打开帐篷控制' : 'Open camp gear',
+                      onTap: () => state.simulateVoiceCommand(
+                        zh ? '“小北同学，准备展开车顶帐篷”' : '“Open roof tent controls”',
+                        () => state.onNavigateTab?.call(1),
+                        zh ? '已切至露营控制页，请确认周围无障碍物后长按操作。' : 'Switched to Camp tab — check clearance and hold to jog.',
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              // 真实联调输入框（非 Demo 时直连 FastAPI /api/v1/voice/chat 测试多轮记忆）
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _chatCtrl,
+                      onSubmitted: (_) => _sendChat(),
+                      style: const TextStyle(
+                        color: AppColors.textHi,
+                        fontSize: 12.5,
+                      ),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: s.voiceChatHint,
+                        hintStyle: const TextStyle(
+                          color: AppColors.textLo,
+                          fontSize: 11.5,
+                        ),
+                        filled: true,
+                        fillColor: AppColors.bg,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(11),
+                          borderSide: const BorderSide(color: AppColors.border),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: state.voiceBusy ? null : _sendChat,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.cyan,
+                      foregroundColor: const Color(0xFF0A0C10),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 13,
+                        vertical: 10,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                    ),
+                    child: state.voiceBusy
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Color(0xFF0A0C10),
+                            ),
+                          )
+                        : Text(
+                            s.voiceSend,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                  ),
                 ],
               ),
               if (state.lastVoiceTranscript.isNotEmpty) ...[
@@ -228,6 +331,29 @@ class AiVoiceScreen extends StatelessWidget {
                               ),
                             ),
                           ),
+                          if (state.lastVoiceReply.isNotEmpty &&
+                              !state.voiceBusy)
+                            IconButton(
+                              tooltip: state.speakingReply
+                                  ? (zh ? '停止播报' : 'Stop speech')
+                                  : (zh ? '播放回复' : 'Play reply'),
+                              onPressed: state.replayVoiceReply,
+                              icon: state.speakingReply && state.speechLoading
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : Icon(
+                                      state.speakingReply
+                                          ? Icons.stop_circle_outlined
+                                          : Icons.volume_up_rounded,
+                                      color: AppColors.cyan,
+                                      size: 20,
+                                    ),
+                            ),
                         ],
                       ),
                     ],
@@ -323,6 +449,19 @@ class AiVoiceScreen extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         // 播报音色
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: Text(
+            zh ? '自动播报 AI 回复' : 'Speak AI replies',
+            style: const TextStyle(color: AppColors.textHi, fontSize: 13),
+          ),
+          subtitle: Text(
+            zh ? '由手机播放，使用下方选定音色' : 'Play on phone with your selected voice',
+            style: const TextStyle(color: AppColors.textLo, fontSize: 11),
+          ),
+          value: state.autoSpeak,
+          onChanged: state.setAutoSpeak,
+        ),
         Text(
           s.aiToneTitle,
           style: const TextStyle(
@@ -347,6 +486,9 @@ class AiVoiceScreen extends StatelessWidget {
                   zh: zh,
                   selected: state.aiToneId == kVoiceTones[i].id,
                   playing: state.playingToneId == kVoiceTones[i].id,
+                  loading:
+                      state.playingToneId == kVoiceTones[i].id &&
+                      state.speechLoading,
                   previewLabel: s.previewTone,
                   stopLabel: s.stopPreview,
                   onSelect: () {
@@ -376,7 +518,11 @@ class AiVoiceScreen extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.psychology_rounded, size: 19, color: AppColors.online),
+                  const Icon(
+                    Icons.psychology_rounded,
+                    size: 19,
+                    color: AppColors.online,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Column(
@@ -416,13 +562,32 @@ class AiVoiceScreen extends StatelessWidget {
                     borderRadius: BorderRadius.circular(11),
                     border: Border.all(color: AppColors.border),
                   ),
-                  child: Text(
-                    q.memorySummary(zh),
-                    style: const TextStyle(
-                      color: AppColors.textLo,
-                      fontSize: 11.5,
-                      height: 1.4,
-                    ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          q.memorySummary(zh),
+                          style: const TextStyle(
+                            color: AppColors.textLo,
+                            fontSize: 11.5,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      InkWell(
+                        onTap: state.clearAiMemory,
+                        child: Text(
+                          s.clearMemory,
+                          style: const TextStyle(
+                            color: AppColors.accent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -443,8 +608,11 @@ class AiVoiceScreen extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.workspace_premium_rounded,
-                      size: 19, color: AppColors.amber),
+                  const Icon(
+                    Icons.workspace_premium_rounded,
+                    size: 19,
+                    color: AppColors.amber,
+                  ),
                   const SizedBox(width: 7),
                   Expanded(
                     child: Text(
@@ -458,13 +626,19 @@ class AiVoiceScreen extends StatelessWidget {
                   ),
                   Text(
                     '${s.expireAt} ${q.expireDate}',
-                    style: const TextStyle(color: AppColors.textLo, fontSize: 11),
+                    style: const TextStyle(
+                      color: AppColors.textLo,
+                      fontSize: 11,
+                    ),
                   ),
                 ],
               ),
               const SizedBox(height: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
                 decoration: BoxDecoration(
                   color: AppColors.amber.withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(8),
@@ -507,12 +681,17 @@ class AiVoiceScreen extends StatelessWidget {
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      icon: const Icon(Icons.confirmation_number_outlined,
-                          size: 17, color: AppColors.amber),
+                      icon: const Icon(
+                        Icons.confirmation_number_outlined,
+                        size: 17,
+                        color: AppColors.amber,
+                      ),
                       label: Text(
                         s.redeemCode,
                         style: const TextStyle(
-                            fontSize: 12.5, fontWeight: FontWeight.w600),
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),
@@ -532,7 +711,9 @@ class AiVoiceScreen extends StatelessWidget {
                       label: Text(
                         s.viewPlans,
                         style: const TextStyle(
-                            fontSize: 12.5, fontWeight: FontWeight.w700),
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ),
@@ -617,7 +798,9 @@ class AiVoiceScreen extends StatelessWidget {
                     child: _PlanCard(
                       title: zh ? '畅聊月卡' : 'Monthly',
                       price: zh ? '¥19 / 月' : r'$2.99 / mo',
-                      desc: zh ? '1,500 次/月 · 全音色' : '1,500 req/mo · All voices',
+                      desc: zh
+                          ? '1,500 次/月 · 全音色'
+                          : '1,500 req/mo · All voices',
                       highlight: false,
                     ),
                   ),
@@ -643,7 +826,11 @@ class AiVoiceScreen extends StatelessWidget {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.info_outline, size: 16, color: AppColors.cyan),
+                    const Icon(
+                      Icons.info_outline,
+                      size: 16,
+                      color: AppColors.cyan,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -724,7 +911,11 @@ class _VoiceChip extends StatelessWidget {
         HapticFeedback.selectionClick();
         onTap();
       },
-      avatar: const Icon(Icons.play_arrow_rounded, size: 16, color: AppColors.cyan),
+      avatar: const Icon(
+        Icons.play_arrow_rounded,
+        size: 16,
+        color: AppColors.cyan,
+      ),
       label: Text(
         label,
         style: const TextStyle(color: AppColors.textHi, fontSize: 12),
@@ -741,6 +932,7 @@ class _ToneRow extends StatelessWidget {
   final bool zh;
   final bool selected;
   final bool playing;
+  final bool loading;
   final String previewLabel;
   final String stopLabel;
   final VoidCallback onSelect;
@@ -751,6 +943,7 @@ class _ToneRow extends StatelessWidget {
     required this.zh,
     required this.selected,
     required this.playing,
+    required this.loading,
     required this.previewLabel,
     required this.stopLabel,
     required this.onSelect,
@@ -792,7 +985,9 @@ class _ToneRow extends StatelessWidget {
                       const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 5, vertical: 1),
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
                         decoration: BoxDecoration(
                           color: AppColors.surfaceHi,
                           borderRadius: BorderRadius.circular(5),
@@ -829,17 +1024,29 @@ class _ToneRow extends StatelessWidget {
                     ? AppColors.cyan.withValues(alpha: 0.2)
                     : AppColors.surfaceHi,
                 foregroundColor: playing ? AppColors.cyan : AppColors.textHi,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-              icon: Icon(
-                playing ? Icons.stop_rounded : Icons.volume_up_rounded,
-                size: 15,
-              ),
+              icon: loading
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      playing ? Icons.stop_rounded : Icons.volume_up_rounded,
+                      size: 15,
+                    ),
               label: Text(
                 playing ? stopLabel : previewLabel,
-                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ],
@@ -945,7 +1152,10 @@ class _PlanCard extends StatelessWidget {
               const Spacer(),
               if (badge != null)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1.5,
+                  ),
                   decoration: BoxDecoration(
                     color: AppColors.accent,
                     borderRadius: BorderRadius.circular(5),

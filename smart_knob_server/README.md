@@ -1,0 +1,91 @@
+# SPOTLIGHT 2.0 — Python FastAPI 后端服务
+
+为 **车载智能语音旋钮 2.0**（同时兼容「纯射灯」与「射灯 + 车顶/侧边帐/车尾收缩」双套装）提供统一云端后台：
+
+- **两级对话记忆（类似小智）**：SQLite 持久化短期滑动窗口（默认最近 8 轮）+ 长期记忆摘要（自动记住车主称呼、车型与控灯习惯），支持 OpenAI 兼容大模型 Function Calling（DeepSeek / 通义千问 / 豆包 / OpenAI）。
+- **零成本开箱即用**：未配置 `LLM_API_KEY` 时自动启用内置中文多轮语义控灯引擎，支持指代上下文（例如“打开顶灯”→“关掉它”）及安全露营跳转，立即可联调 App 与 ESP32-S3。
+- **套餐额度与卡密兑换**：首次绑定自动发放首年体验额度，按日/按月自动清零；管理员接口可批量生成月卡/年卡激活码用于淘宝/微信/经销商发货。
+- **多板 OTA 管理**：同时管理 `knob`（车内 S3 旋钮）、`front`（前舱 C3 灯板）、`rear`（车尾 C3 电机盒）固件版本与 `.bin` 下载。
+
+## 1. 一键本地启动
+
+```powershell
+cd smart_knob_server
+copy .env.example .env
+# 按需在 .env 里填入 LLM_API_KEY（不填也可直接跑通全部联调）
+pip install -r requirements.txt
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+启动后访问交互式接口文档：`http://127.0.0.1:8000/docs`
+
+> 手机真机联调时，把 App「设备」页底部的 **FastAPI 后台服务器** 改为你电脑局域网地址，例如 `http://192.168.1.100:8000`（手机和电脑连同一 Wi-Fi）。
+
+## 2. 接入 DeepSeek / 通义千问大模型
+
+编辑 `.env`：
+
+```ini
+# DeepSeek（性价比高，响应快）
+LLM_BASE_URL=https://api.deepseek.com/v1
+LLM_API_KEY=sk-xxxxxxxx
+LLM_MODEL=deepseek-chat
+
+# 或阿里云百炼 / 通义千问
+# LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+# LLM_API_KEY=sk-xxxxxxxx
+# LLM_MODEL=qwen-plus
+```
+
+## 3. 核心 API 一览
+
+### 百炼工作空间 / Qwen4-Max 配置
+
+当前本机 `.env` 已按工作空间示例准备好，填写 `DASHSCOPE_API_KEY` 后重启服务：
+
+```ini
+LLM_BASE_URL=https://ws-1nk58g8spbs5ux8y.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+LLM_MODEL=qwen4-max
+DASHSCOPE_API_KEY=你的百炼Key
+LLM_ENABLE_THINKING=true
+LLM_STREAM=true
+LLM_MAX_TOKENS=8192
+LLM_TIMEOUT_SEC=60
+```
+
+`LLM_API_KEY` 非空时优先使用它，否则读取 `DASHSCOPE_API_KEY`。未配置密钥时继续使用本地语义引擎。
+后端合并流式文本及工具调用分片，只向 App 返回完整回复和动作，不返回思考过程。
+单次模型请求总超时为 60 秒；App AI 对话等待上限已调整为 90 秒。上游失败时降级本地引擎，实际响应中的 `mode` 可用于区分。
+`/health` 的 `llm_mode=llm` 只表示已配置密钥，不代表密钥、模型权限或上游网络已经验证成功。
+
+适配器离线测试（使用模拟上游，不产生付费调用）：`python -m unittest discover -s tests -p test_llm_adapter.py -v`。
+配置真实密钥后，使用 `/api/v1/voice/chat` 提问并确认返回 `mode=llm`，才算真实接通。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `GET` | `/health` | 健康检查与当前 LLM 模式（`llm` / `local_fallback`） |
+| `POST` | `/api/v1/devices/bind` | 绑定设备及模块能力（`has_camp_module`） |
+| `GET` | `/api/v1/devices/{id}/quota` | 查询套餐、到期日、今日/本月用量、长期记忆与模块开关 |
+| `PUT` | `/api/v1/devices/{id}/ai-config` | 同步 AI 开关、人设、音色、长期记忆开关 |
+| `PUT` | `/api/v1/devices/{id}/modules` | 切换纯射灯 / 含露营电机盒模块标志 |
+| `POST` | `/api/v1/devices/{id}/redeem` | 兑换卡密续期（内置测试卡密：`AURORA-MONTH-DEMO` / `AURORA-YEAR-DEMO`） |
+| `DELETE` | `/api/v1/devices/{id}/memory` | 清空短期对话历史与长期记忆摘要 |
+| `POST` | `/api/v1/voice/chat` | 多轮记忆对话 + 工具调用（返回 `reply` 与 `actions` 列表） |
+| `GET` | `/api/v1/ota/latest?current=2.0.0&board=knob` | 查询 `knob`/`front`/`rear` 最新固件 |
+| `POST` | `/api/v1/admin/codes/generate` | 管理员批量生成月卡/年卡激活码（Header: `X-Admin-Key`） |
+| `GET` | `/api/v1/admin/devices` | 管理员查看所有设备用量与到期日（Header: `X-Admin-Key`） |
+| `POST` | `/api/v1/admin/ota/publish` | 管理员发布新版本固件（Header: `X-Admin-Key`） |
+
+## 4. 运行自动化测试
+
+语音合成接口：`GET /api/v1/voice/voices` 返回音色映射；`POST /api/v1/voice/tts` 接收 `device_id`、可选 `tone_id`、可选 `text` 和 `language`（zh/en）。不传文本时生成试听；不传音色时读取设备已保存音色。
+
+TTS 默认使用 `qwen-audio-3.1-tts-flash` 并复用已有百炼Key/工作空间，返回 HTTPS MP3 链接。试听缓存最长12小时（最多128条），不消耗对话次数；百炼语音合成本身按供应商规则计费。失败返回明确错误，保留文字对话及控灯功能。
+
+模拟上游测试：`python -m unittest discover -s tests -p test_tts.py -v`。
+真实Key测试：`python tests/test_live_tts.py`（4个音色试听与1次真实AI对话播报，产生调用费用，样本保存在已忽略的 `data/tts_samples/`）。
+
+```powershell
+cd smart_knob_server
+python tests/test_api.py
+```

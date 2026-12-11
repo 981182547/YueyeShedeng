@@ -113,9 +113,10 @@ class _DeviceSheetState extends State<_DeviceSheet> {
               ],
             ),
             const SizedBox(height: 6),
-            // 快捷演示设备入口
+            // 快捷演示设备入口（支持一键切换「纯射灯」与「全套露营」两种客户演示）
             Container(
               margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
               decoration: BoxDecoration(
                 color: AppColors.cyan.withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(12),
@@ -125,30 +126,95 @@ class _DeviceSheetState extends State<_DeviceSheet> {
                       : AppColors.cyan.withValues(alpha: 0.35),
                 ),
               ),
-              child: ListTile(
-                dense: true,
-                leading: const Icon(Icons.play_circle_fill, color: AppColors.cyan),
-                title: const Text(
-                  'Aurora-Knob-2.0 (Demo)',
-                  style: TextStyle(
-                      color: AppColors.textHi, fontWeight: FontWeight.w600),
-                ),
-                subtitle: Text(
-                  st.zh ? '本地虚拟旋钮 · 无需硬件即可体验全部功能' : 'Virtual knob — test all features offline',
-                  style: const TextStyle(fontSize: 11.5, color: AppColors.textLo),
-                ),
-                trailing: Text(
-                  st.demoMode ? s.active : s.demoMode,
-                  style: const TextStyle(
-                    color: AppColors.cyan,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.play_circle_fill,
+                          color: AppColors.cyan, size: 19),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          st.zh
+                              ? '模拟演示入口（无需硬件）'
+                              : 'Virtual Demo (No Hardware Needed)',
+                          style: const TextStyle(
+                            color: AppColors.textHi,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                onTap: () {
-                  st.setDemoMode(true);
-                  Navigator.pop(context);
-                },
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () {
+                            st.setDemoMode(true, withCamp: false);
+                            Navigator.pop(context);
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.textHi,
+                            backgroundColor: st.demoMode && !st.hasCampModule
+                                ? AppColors.cyan.withValues(alpha: 0.22)
+                                : AppColors.surface,
+                            side: BorderSide(
+                              color: st.demoMode && !st.hasCampModule
+                                  ? AppColors.cyan
+                                  : AppColors.border,
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                          ),
+                          child: Text(
+                            st.zh ? '纯射灯版 (4 Tab)' : 'Lights Only (4-Tab)',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () {
+                            st.setDemoMode(true, withCamp: true);
+                            Navigator.pop(context);
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.textHi,
+                            backgroundColor: st.demoMode && st.hasCampModule
+                                ? AppColors.cyan.withValues(alpha: 0.22)
+                                : AppColors.surface,
+                            side: BorderSide(
+                              color: st.demoMode && st.hasCampModule
+                                  ? AppColors.cyan
+                                  : AppColors.border,
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(9),
+                            ),
+                          ),
+                          child: Text(
+                            st.zh ? '射灯+露营版 (5 Tab)' : 'Lights + Camp (5-Tab)',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
             ConstrainedBox(

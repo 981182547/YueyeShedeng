@@ -2,6 +2,14 @@
 
 面向「车内 ESP32-S3 智能语音旋钮（双角色 NimBLE） ↔ 前舱 ESP32-C3 灯控板」双板无线架构的独立 Flutter 跨平台应用（Android + iOS，Bundle ID：`com.auroraspotlight.knob`）。与已上架的 `offroad_light_8lutebieban/` 完全隔离。
 
+## 纯射灯 / 露营全套双版本兼容说明
+
+- **默认纯射灯模式（4 Tab：`控灯 / 表盘 / AI 语音 / 设备`）**：面向只装射灯的客户（含经典 v20 板与 v21 旋钮），界面完全隐藏帐篷/车尾机构控件，清爽零干扰。
+- **自动解锁露营模式（5 Tab：动态新增 `露营` Tab）**：满足以下任一条件自动出现「露营」控制页（车顶帐篷 / 侧面帐篷 / 车尾收缩安全点动 + 红色急停 + 六轴水平找平仪）：
+  1. 旋钮在 `0x21` 遥测中上报 `"rlk": true` 或 `"caps"` 包含 `0x02`（或收到 `0x43` 电机状态上报 / 直连 `Aurora-Camp*`）；
+  2. 用户在「设备」页开启「启用露营电机控制」或配对车尾电机盒；
+  3. 在蓝牙弹窗点击「射灯+露营版 (5 Tab)」演示入口。
+
 ## 快速联调说明
 
 - **默认真实硬件模式（`demoMode = false`）**：启动后自动回连上次绑定设备，点击顶栏蓝牙状态胶囊可扫描并连接 `Aurora-Knob*` 或兼容的 `OffRoad-Light*`（Nordic UART Service）。
@@ -35,18 +43,30 @@
 | `0x37` | `opCalibrateImu` | 空 | QMI8658 六轴姿态仪水平归零校准 |
 | `0x38` | `opPairFront` | 空 | 通知车内 S3 搜索配对前舱 C3 BLE 灯控板 |
 | `0x39` | `opSetAiConfig` | UTF-8 JSON `{"enabled":true,"role":"copilot","tone":"zh_male_steady","memory":true}` | 同步 AI 开关、人设、音色与长期记忆 |
+| `0x40` | `opMotorJog` | `[ch, dir]`（2 B：`ch` 0=车顶帐篷/1=侧边帐/2=车尾收缩；`dir` 0=停/1=展开/2=收回） | 按住点动心跳指令（App 按住每 350ms 续发，松手发 `dir=0`；固件建议超时 600ms 自动急停） |
+| `0x41` | `opMotorStopAll` | 空 | 三路电机紧急全停（App 连续发 2 次防丢包） |
+| `0x42` | `opPairRear` | 空 | 通知车内 S3 搜索配对车尾 C3 电机控制盒 |
 
 ### 设备 → App（Notify）
 
 | OP | 名称 | Payload 格式 | 说明 |
 |----|------|-------------|------|
 | `0x20` | `opStatus` | `[party, flash, dim, bright, ver, m3, m2, m1, m0, boards]`（10 B） | 兼容 2.0 灯光状态上报 |
-| `0x21` | `opTelemetry` | UTF-8 JSON `{"bat":84,"chg":false,"vmv":12600,"flk":true,"roll":4.2,"pitch":7.5,"dial":0,"lux":42,"night":true,"rain":false,"kfw":"2.0.1","ffw":"2.0.0"}` | 旋钮电量、电瓶 mV、前舱 BLE 链路、六轴姿态、光照/雨滴、固件版本（全部字段可选） |
+| `0x21` | `opTelemetry` | UTF-8 JSON `{"bat":84,"chg":false,"vmv":12600,"flk":true,"rlk":false,"caps":1,"park":true,"roll":4.2,"pitch":7.5,"dial":0,"lux":42,"night":true,"rain":false,"kfw":"2.0.1","ffw":"2.0.0","rfw":"2.0.0"}` | 旋钮电量、电瓶 mV、前舱/车尾 BLE 链路、模块能力位 `caps`（bit0=灯/bit1=露营）、驻车状态、六轴姿态、光照/雨滴、固件版本（全部字段可选） |
 | `0x31` | `opWifiScanResp` | UTF-8 JSON `[{"s":"SSID","r":-52,"e":1}, ...]` | 扫描到的 2.4G Wi-Fi 列表（`e`: 0=开放, 1=加密） |
 | `0x33` | `opWifiState` | UTF-8 JSON `{"st":2,"s":"SSID","r":-50,"ip":"192.168.43.12"}` | `st`: `0`=未配网、`1`=连接中、`2`=已连网、`3`=密码错误 |
 | `0x36` | `opOtaProgress` | `[phase, progress]`（2 B，`progress 0~100`） | `phase`: `0`=idle、`1`=下载、`2`=刷写、`3`=完成、`4`=失败 |
+| `0x43` | `opMotorStatus` | UTF-8 JSON `{"park":true,"busy":-1,"dir":0,"lim":0,"cur":0,"sec":0}` | 车尾电机盒状态：驻车互锁、活动通道/方向、6-bit 限位标志、可选电流 mA、持续秒数 |
 
 ## FastAPI 后台接口（`lib/api/cloud_api.dart`）
+
+### 真实语音与音色试听（1.0.1）
+
+- AI 语音页的四个音色已接入百炼真实合成，点击试听可播放，再次点击可停止；切换音色会取消上一条待播放请求。
+- 默认开启「自动播报 AI 回复」，可关闭。回复旁的喇叭按钮支持重播/停止；控灯动作先执行，随后独立合成音频。
+- 当前由手机扬声器播放；旋钮扬声器需要硬件固件另行接入。麦克风语音识别尚未接入。
+- 将设备页的服务器地址设置为电脑局域网地址 `http://电脑IP:8000`，手机和电脑处于同一网络；不要填手机的 `127.0.0.1`。Android 测试包已允许本地 HTTP。
+- 后端更新后需重启。新接口：`GET /api/v1/voice/voices`、`POST /api/v1/voice/tts`；TTS 复用服务器百炼Key，App 不保存密钥。
 
 服务器地址可在「设备」页底部实时修改并持久化（默认 `https://api.auroraspotlight.example.com`）：
 

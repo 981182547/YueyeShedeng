@@ -121,6 +121,75 @@ class _DeviceScreenState extends State<DeviceScreen> {
           ),
         ),
         const SizedBox(height: 12),
+        // 硬件套装适配（纯射灯 4-Tab vs 含露营车尾盒 5-Tab）
+        _Card(
+          borderColor: st.hasCampModule
+              ? AppColors.online.withValues(alpha: 0.45)
+              : AppColors.border,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _CardTitle(
+                icon: Icons.extension_rounded,
+                color: st.hasCampModule ? AppColors.online : AppColors.textLo,
+                title: s.moduleCompatTitle,
+                trailing: _Pill(
+                  text: st.hasCampModule
+                      ? (zh ? '5 Tab 全套' : '5-Tab Full')
+                      : (zh ? '4 Tab 纯射灯' : '4-Tab Lights'),
+                  color: st.hasCampModule ? AppColors.online : AppColors.cyan,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                st.hasCampModule
+                    ? s.moduleCompatFull
+                    : s.moduleCompatLightsOnly,
+                style: TextStyle(
+                  color: st.hasCampModule ? AppColors.online : AppColors.textLo,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.moduleCompatSwitch,
+                          style: const TextStyle(
+                            color: AppColors.textHi,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          s.moduleCompatSub,
+                          style: const TextStyle(
+                            color: AppColors.textLo,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: st.hasCampModule,
+                    onChanged: (v) {
+                      HapticFeedback.selectionClick();
+                      st.setCampModuleEnabled(v);
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
         // 蓝牙连接与前舱双模 BLE 链路
         _Card(
           child: Column(
@@ -280,37 +349,92 @@ class _DeviceScreenState extends State<DeviceScreen> {
                               : AppColors.amber),
                     ),
                   ),
+                  if (st.hasCampModule) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _TelemetryTile(
+                        label: s.rearLink,
+                        value: !st.isConnected
+                            ? '--'
+                            : (tel.rearBoardLinked ? s.linked : s.unlinked),
+                        icon: tel.rearBoardLinked
+                            ? Icons.holiday_village_rounded
+                            : Icons.link_off_rounded,
+                        color: !st.isConnected
+                            ? AppColors.textLo
+                            : (tel.rearBoardLinked
+                                ? AppColors.online
+                                : AppColors.amber),
+                      ),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: st.isConnected
-                      ? () {
-                          HapticFeedback.mediumImpact();
-                          st.pairFrontBoard();
-                        }
-                      : null,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.textHi,
-                    side: const BorderSide(color: AppColors.border),
-                    backgroundColor: AppColors.surfaceHi,
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(11),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: st.isConnected
+                          ? () {
+                              HapticFeedback.mediumImpact();
+                              st.pairFrontBoard();
+                            }
+                          : null,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.textHi,
+                        side: const BorderSide(color: AppColors.border),
+                        backgroundColor: AppColors.surfaceHi,
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                      icon: const Icon(Icons.settings_input_antenna_rounded,
+                          size: 16, color: AppColors.online),
+                      label: Text(
+                        s.pairFront,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
-                  icon: const Icon(Icons.settings_input_antenna_rounded,
-                      size: 16, color: AppColors.online),
-                  label: Text(
-                    s.pairFront,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: st.isConnected
+                          ? () {
+                              HapticFeedback.mediumImpact();
+                              st.pairRearBoard();
+                            }
+                          : null,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.textHi,
+                        side: const BorderSide(color: AppColors.border),
+                        backgroundColor: AppColors.surfaceHi,
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                      icon: const Icon(Icons.holiday_village_rounded,
+                          size: 16, color: AppColors.cyan),
+                      label: Text(
+                        s.pairRear,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
-                ),
+                ],
               ),
             ],
           ),
@@ -615,8 +739,10 @@ class _DeviceScreenState extends State<DeviceScreen> {
               const SizedBox(height: 8),
               Text(
                 zh
-                    ? '车内旋钮：v${tel.knobFw}   ·   前舱灯控板：v${tel.frontFw}'
-                    : 'Knob: v${tel.knobFw}   ·   Front board: v${tel.frontFw}',
+                    ? '旋钮 v${tel.knobFw} · 前舱 v${tel.frontFw}'
+                        '${st.hasCampModule ? ' · 车尾盒 v${tel.rearFw}' : ''}'
+                    : 'Knob v${tel.knobFw} · Front v${tel.frontFw}'
+                        '${st.hasCampModule ? ' · Rear v${tel.rearFw}' : ''}',
                 style: const TextStyle(color: AppColors.textLo, fontSize: 11.5),
               ),
               if (ota.phase == OtaPhase.available ||

@@ -21,8 +21,9 @@ class S {
   String get apply => zh ? '应用' : 'Apply';
   String get active => zh ? '使用中' : 'Active';
 
-  // ── 底部 4 Tab ────────────────────────────────────
+  // ── 底部 Tab（纯射灯 4 Tab；含露营盒动态解锁 5 Tab）─
   String get tabLights => zh ? '控灯' : 'Lights';
+  String get tabCamp => zh ? '露营' : 'Camp';
   String get tabDials => zh ? '表盘' : 'Dials';
   String get tabAi => zh ? 'AI 语音' : 'AI Voice';
   String get tabDevice => zh ? '设备' : 'Device';
@@ -170,6 +171,9 @@ class S {
   String get redeemCode => zh ? '兑换激活码' : 'Redeem Code';
   String get viewPlans => zh ? '查看月卡 / 年卡' : 'Plans (Mo/Yr)';
   String get quickVoiceTest => zh ? '模拟语音控灯测试' : 'Test Voice Command';
+  String get voiceChatHint => zh ? '输入一句话测试云端 AI 与上下文记忆…' : 'Type a command to test cloud AI & memory…';
+  String get voiceSend => zh ? '发送' : 'Send';
+  String get clearMemory => zh ? '清空记忆' : 'Clear Memory';
   String get aiSyncDone => zh ? 'AI 语音配置已同步' : 'AI voice config synced';
   String get planModalTitle => zh ? '在线 AI 语音续费套餐（预览）' : 'AI Voice Plans (Preview)';
   String get planModalNote => zh
@@ -183,9 +187,39 @@ class S {
   String get knobBattery => zh ? '旋钮电量' : 'Knob Battery';
   String get vehicleBattery => zh ? '前舱电瓶' : 'Car Battery';
   String get frontLink => zh ? '前舱 BLE 链路' : 'Front Link';
+  String get rearLink => zh ? '车尾电机盒' : 'Rear Camp Box';
   String get linked => zh ? '已互联' : 'Linked';
   String get unlinked => zh ? '未连接' : 'Unlinked';
   String get pairFront => zh ? '配对前舱灯板' : 'Pair Front Board';
+  String get pairRear => zh ? '配对车尾电机盒' : 'Pair Rear Motor Box';
+  String get moduleCompatTitle => zh ? '硬件套装适配（双版本兼容）' : 'Hardware Kit Compatibility';
+  String get moduleCompatLightsOnly => zh ? '当前：纯射灯模式（4 Tab 极简界面）' : 'Active: Lights-Only (Clean 4-Tab UI)';
+  String get moduleCompatFull => zh ? '当前：射灯 + 露营机构模式（5 Tab 全功能）' : 'Active: Lights + Camping Gear (5-Tab UI)';
+  String get moduleCompatSwitch => zh ? '启用露营电机控制（车顶/侧边帐/车尾收缩）' : 'Enable Camping Gear (Roof/Side/Rear)';
+  String get moduleCompatSub => zh
+      ? '连上车尾电机盒时会自动解锁；纯射灯客户保持关闭即可隐藏露营界面'
+      : 'Auto-unlocks when rear box links; keep OFF for lights-only builds';
+
+  // ── 露营电机控制页（安全点动）────────────────────
+  String get campSafetyBanner => zh
+      ? '安全点动模式：按住按钮电机运行，松手即停（断连 0.6s 自动急停）'
+      : 'Hold-to-jog safety: runs while held, stops on release (0.6s failsafe)';
+  String get campEmergencyStop => zh ? '紧急全停 STOP' : 'EMERGENCY STOP';
+  String get campParked => zh ? '已驻车 · 可操作' : 'Parked · Ready';
+  String get campDrivingLocked => zh ? '行车锁定 · 禁止操作' : 'Driving · Locked';
+  String get campLevelTitle => zh ? '六轴车身水平找平助手' : '6-Axis Vehicle Leveler';
+  String get campLevelOk => zh ? '车身水平良好，适合升起车顶帐篷' : 'Vehicle is level — safe to deploy roof tent';
+  String get campLevelWarn => zh ? '车身倾角偏大（>8°），建议垫平后再升车顶帐篷' : 'Tilt >8° — level vehicle before lifting roof tent';
+  String get campLowVoltWarn => zh ? '电瓶低于 11.8V，操作大电流电机建议先着车供电' : 'Battery <11.8V — start engine before operating motors';
+  String get campIdle => zh ? '待机静止' : 'Idle';
+  String get campOpening => zh ? '展开中' : 'Opening';
+  String get campClosing => zh ? '收回中' : 'Closing';
+  String get campLimitOpen => zh ? '已到展开限位' : 'Open limit';
+  String get campLimitClose => zh ? '已到收回限位' : 'Close limit';
+  String get campLightQuick => zh ? '营地灯光一键联动' : 'Camp Lighting Quick Actions';
+  String get campLightAmbient => zh ? '全车暖黄氛围' : 'Camp Amber';
+  String get campLightDimSpot => zh ? '关闭刺眼白光' : 'Spots Off';
+  String get campLightWork => zh ? '营地照明 50%' : 'Work 50%';
   String get wifiCardTitle => zh ? '设备 Wi-Fi 配网（2.4G）' : 'Device Wi-Fi Setup (2.4G)';
   String get wifiCardSub => zh
       ? '由旋钮 ESP32-S3 扫描车内热点，iOS / Android 通用'

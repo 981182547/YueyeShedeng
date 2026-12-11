@@ -146,54 +146,201 @@ class SensorConfig {
       );
 }
 
-/// 车内旋钮硬件遥测（电量、前舱链路、电瓶电压、六轴姿态）。
+/// 硬件能力位掩码（由旋钮 0x21 遥测 caps 字段上报，兼容纯射灯与带露营电机盒双版本）。
+class DeviceCap {
+  static const lights = 0x01; // 前舱射灯控制板
+  static const camp = 0x02;   // 车尾/车顶露营电机控制盒（车顶帐篷/侧边帐/车尾收缩）
+}
+
+/// 露营电机动作方向（与 0x40 指令 dir 字段一致）。
+class CampMotorDir {
+  static const stop = 0;
+  static const open = 1;  // 展开 / 伸出
+  static const close = 2; // 收起 / 收缩
+}
+
+/// 3 路露营机构通道定义（车尾 ESP32-C3 3×SPDT 继电器 H 桥）。
+class CampChannel {
+  final int id;
+  final String nameZh;
+  final String nameEn;
+  final String descZh;
+  final String descEn;
+  final String openZh;
+  final String openEn;
+  final String closeZh;
+  final String closeEn;
+  final IconData icon;
+  final Color accent;
+
+  const CampChannel({
+    required this.id,
+    required this.nameZh,
+    required this.nameEn,
+    required this.descZh,
+    required this.descEn,
+    required this.openZh,
+    required this.openEn,
+    required this.closeZh,
+    required this.closeEn,
+    required this.icon,
+    required this.accent,
+  });
+
+  String name(bool zh) => zh ? nameZh : nameEn;
+  String desc(bool zh) => zh ? descZh : descEn;
+  String openLabel(bool zh) => zh ? openZh : openEn;
+  String closeLabel(bool zh) => zh ? closeZh : closeEn;
+}
+
+const List<CampChannel> kCampChannels = [
+  CampChannel(
+    id: 0,
+    nameZh: '车顶帐篷',
+    nameEn: 'Roof-Top Tent',
+    descZh: '电动举升 / 收合 · 请先确认上方无地库限高或树枝',
+    descEn: 'Electric lift & fold — check overhead clearance first',
+    openZh: '按住升起',
+    openEn: 'Hold Open',
+    closeZh: '按住收合',
+    closeEn: 'Hold Close',
+    icon: Icons.holiday_village_rounded,
+    accent: Color(0xFF38BDF8),
+  ),
+  CampChannel(
+    id: 1,
+    nameZh: '侧面帐篷',
+    nameEn: 'Side Awning',
+    descZh: '270° / 侧边遮阳帐展开与收回 · 大风天请及时收回',
+    descEn: 'Side awning extend & retract — retract in high wind',
+    openZh: '按住展开',
+    openEn: 'Hold Extend',
+    closeZh: '按住收回',
+    closeEn: 'Hold Retract',
+    icon: Icons.deck_rounded,
+    accent: Color(0xFFFFB020),
+  ),
+  CampChannel(
+    id: 2,
+    nameZh: '车尾收缩',
+    nameEn: 'Rear Slide-Out',
+    descZh: '车尾拓展仓 / 尾门机构伸出与收缩 · 注意后方空间',
+    descEn: 'Rear extension slide — check rear clearance first',
+    openZh: '按住伸出',
+    openEn: 'Hold Extend',
+    closeZh: '按住收缩',
+    closeEn: 'Hold Retract',
+    icon: Icons.rv_hookup_rounded,
+    accent: Color(0xFF34D399),
+  ),
+];
+
+/// 车尾露营电机控制盒实时运行状态。
+class CampState {
+  final bool parked;        // 手刹/驻车互锁：true=已驻车允许动作，false=行车锁定
+  final int activeCh;       // 当前动作通道 0~2，-1=静止
+  final int activeDir;      // 0=停 1=展开 2=收回
+  final int limitMask;      // 6-bit 限位状态：bit(ch*2)=展开到位，bit(ch*2+1)=收回到位
+  final int currentMa;      // 可选电机电流(mA)
+  final int runSeconds;     // 本次持续按住秒数（35s 安全超时保护）
+
+  static const int maxSafeSeconds = 35;
+
+  const CampState({
+    this.parked = true,
+    this.activeCh = -1,
+    this.activeDir = CampMotorDir.stop,
+    this.limitMask = 0,
+    this.currentMa = 0,
+    this.runSeconds = 0,
+  });
+
+  bool get isMoving => activeCh >= 0 && activeDir != CampMotorDir.stop;
+  bool isChannelMoving(int ch, int dir) => activeCh == ch && activeDir == dir;
+  bool isOpenLimit(int ch) => ((limitMask >> (ch * 2)) & 1) == 1;
+  bool isCloseLimit(int ch) => ((limitMask >> (ch * 2 + 1)) & 1) == 1;
+
+  CampState copyWith({
+    bool? parked,
+    int? activeCh,
+    int? activeDir,
+    int? limitMask,
+    int? currentMa,
+    int? runSeconds,
+  }) =>
+      CampState(
+        parked: parked ?? this.parked,
+        activeCh: activeCh ?? this.activeCh,
+        activeDir: activeDir ?? this.activeDir,
+        limitMask: limitMask ?? this.limitMask,
+        currentMa: currentMa ?? this.currentMa,
+        runSeconds: runSeconds ?? this.runSeconds,
+      );
+}
+
+/// 车内旋钮硬件遥测（电量、前舱/车尾链路、电瓶电压、六轴姿态、模块能力位）。
 class KnobTelemetry {
   final int batteryPct;      // 旋钮内置锂电池电量 0~100%
   final bool charging;       // Type-C 是否正在充电
   final int vehicleBatteryMv; // 前舱电瓶电压（mV，如 12600 = 12.6V）
-  final bool frontBoardLinked; // 车内 S3 <-> 前舱 C3 无线链路是否已连
+  final bool frontBoardLinked; // 车内 S3 <-> 前舱 C3 射灯板是否已连
+  final bool rearBoardLinked;  // 车内 S3 <-> 车尾 C3 电机盒是否已连
+  final int capabilities;    // 模块能力位 DeviceCap
   final double rollDeg;      // QMI8658 侧倾角（度）
   final double pitchDeg;     // QMI8658 俯仰角（度）
   final int activeDialId;    // 当前旋钮正在显示的表盘 ID
   final String knobFw;       // 车内旋钮固件版本
   final String frontFw;      // 前舱灯控固件版本
+  final String rearFw;       // 车尾电机盒固件版本
 
   const KnobTelemetry({
     this.batteryPct = 84,
     this.charging = false,
     this.vehicleBatteryMv = 12600,
     this.frontBoardLinked = true,
+    this.rearBoardLinked = false,
+    this.capabilities = DeviceCap.lights,
     this.rollDeg = 4.2,
     this.pitchDeg = 7.5,
     this.activeDialId = 0,
     this.knobFw = '2.0.1',
     this.frontFw = '2.0.0',
+    this.rearFw = '2.0.0',
   });
 
   double get vehicleVolts => vehicleBatteryMv / 1000.0;
   bool get lowVehicleBattery => vehicleBatteryMv > 0 && vehicleBatteryMv < 11600;
+  bool get lowMotorBattery => vehicleBatteryMv > 0 && vehicleBatteryMv < 11800;
+  bool get hasCampCapability =>
+      rearBoardLinked || (capabilities & DeviceCap.camp) != 0;
 
   KnobTelemetry copyWith({
     int? batteryPct,
     bool? charging,
     int? vehicleBatteryMv,
     bool? frontBoardLinked,
+    bool? rearBoardLinked,
+    int? capabilities,
     double? rollDeg,
     double? pitchDeg,
     int? activeDialId,
     String? knobFw,
     String? frontFw,
+    String? rearFw,
   }) =>
       KnobTelemetry(
         batteryPct: batteryPct ?? this.batteryPct,
         charging: charging ?? this.charging,
         vehicleBatteryMv: vehicleBatteryMv ?? this.vehicleBatteryMv,
         frontBoardLinked: frontBoardLinked ?? this.frontBoardLinked,
+        rearBoardLinked: rearBoardLinked ?? this.rearBoardLinked,
+        capabilities: capabilities ?? this.capabilities,
         rollDeg: rollDeg ?? this.rollDeg,
         pitchDeg: pitchDeg ?? this.pitchDeg,
         activeDialId: activeDialId ?? this.activeDialId,
         knobFw: knobFw ?? this.knobFw,
         frontFw: frontFw ?? this.frontFw,
+        rearFw: rearFw ?? this.rearFw,
       );
 }
 
@@ -352,32 +499,32 @@ class VoiceTone {
 const List<VoiceTone> kVoiceTones = [
   VoiceTone(
     id: 'zh_male_steady',
-    nameZh: '沉稳男声 · 陆巡',
-    nameEn: 'Steady Male · Atlas',
+    nameZh: '磁性男声 · 许南川',
+    nameEn: 'Male · Xunanchuan',
     sampleZh: '已为您关闭白光，切换至营地氛围灯，当前电瓶 12.6 伏。',
     sampleEn: 'White beams off, camp ambient active. Battery 12.6V.',
     langTag: 'CN / EN',
   ),
   VoiceTone(
     id: 'zh_female_clear',
-    nameZh: '清甜女声 · 小北',
-    nameEn: 'Clear Female · Aurora',
+    nameZh: '活力女声 · 龙安欢',
+    nameEn: 'Lively Female · Anhuan',
     sampleZh: '收到，顶灯亮度已调暗到 50%，祝您夜间穿越平安。',
     sampleEn: 'Got it, roof lights dimmed to 50%. Safe travels!',
     langTag: 'CN / EN',
   ),
   VoiceTone(
     id: 'zh_female_radio',
-    nameZh: '专业播报 · 领航',
-    nameEn: 'Pro Broadcast · Nova',
+    nameZh: '女声播报 · 龙安风悦',
+    nameEn: 'Broadcast · Fengyue',
     sampleZh: '注意，当前车身侧倾 12 度，已保持主灯常亮。',
     sampleEn: 'Notice: vehicle roll at 12 degrees. Main beams active.',
-    langTag: 'CN',
+    langTag: 'CN / EN',
   ),
   VoiceTone(
     id: 'en_female_dora',
-    nameZh: '英语女声 · Dora',
-    nameEn: 'English · Dora',
+    nameZh: '英语女声 · Bella',
+    nameEn: 'English · Bella',
     sampleZh: 'Hey! Party mode enabled across all 8 groups.',
     sampleEn: 'Hey! Party mode enabled across all 8 groups.',
     langTag: 'EN',
