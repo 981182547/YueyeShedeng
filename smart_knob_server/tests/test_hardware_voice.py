@@ -15,6 +15,7 @@ from app.main import app
 from app.routers import hardware_voice as hw
 from app.schemas import VoiceAction
 from app.services.hardware_audio import encode_reply, rms
+from app.services import hardware_audio
 
 TOKEN = "hardware-test-token-123456"
 HELLO = {"type":"hello", "version":1,"audio_params":{"format":"pcm","sample_rate":16000,"channels":1}}
@@ -35,6 +36,26 @@ class HardwareTests(unittest.TestCase):
         for headers in ({}, {**HEADERS,"Authorization":"Bearer wrong"}, {**HEADERS,"Device-Id":"UNBOUND"}):
             with self.assertRaises(WebSocketDisconnect):
                 with self.client.websocket_connect('/api/v1/hardware/voice',headers=headers): pass
+
+    def test_missing_decoder_reports_dependency_before_cloud_calls_or_actions(self):
+        with patch.object(hardware_audio.importlib, 'import_module', side_effect=ModuleNotFoundError(name='av')), \
+             patch.object(hw, 'recognize', new_callable=AsyncMock) as recognize, \
+             patch.object(hw, 'voice_chat', new_callable=AsyncMock) as chat:
+            self.assertFalse(self.client.get('/health').json()['hardware_audio_ready'])
+            with self.client.websocket_connect('/api/v1/hardware/voice', headers=HEADERS) as socket:
+                socket.send_json(HELLO)
+                socket.receive_json()
+                socket.send_json({'type':'listen','state':'start','mode':'manual','turn':1})
+                for _ in range(10):
+                    socket.send_bytes(struct.pack('<'+'h'*320, *([2000,-2000]*160)))
+                socket.send_json({'type':'listen','state':'stop'})
+                self.assertEqual(socket.receive_json()['type'], 'recording_stop')
+                self.assertEqual(socket.receive_json()['state'], 'stop')
+                alert = socket.receive_json()
+                self.assertEqual(alert['type'], 'alert')
+                self.assertIn('av', alert['message'])
+            recognize.assert_not_awaited()
+            chat.assert_not_awaited()
 
     def test_hello_and_silence_no_cloud_spend(self):
         with patch.object(hw,'recognize',new_callable=AsyncMock) as recognize:

@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from ..config import settings
 from ..database import ensure_device, get_conn
 from ..schemas import VoiceChatRequest
-from ..services.hardware_audio import download_reply, recognize, rms
+from ..services.hardware_audio import download_reply, recognize, rms, require_audio_decoder
 from ..services.tts import synthesize
 from ..services.identity import principal
 from .voice import voice_chat
@@ -62,6 +62,8 @@ class Session:
     async def turn(self, pcm: bytes):
         try:
             await self.send({"type": "recording_stop"})
+            # Check before ASR/LLM calls, quota consumption or changing any lights.
+            require_audio_decoder()
             text = await recognize(pcm)
             if not text:
                 await self.send({"type": "tts", "state": "stop"})
@@ -90,7 +92,7 @@ class Session:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            logger.warning("Hardware voice turn failed: %s", type(error).__name__)
+            logger.warning("Hardware voice turn failed: type=%s module=%s", type(error).__name__, getattr(error, "name", None))
             await self.send({"type": "tts", "state": "stop"})
             await self.alert(error.detail if isinstance(error, HTTPException) else "语音处理失败，请检查服务器日志及硬件连接")
 

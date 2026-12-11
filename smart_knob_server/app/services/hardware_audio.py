@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import importlib
 import logging
 import wave
 from array import array
@@ -13,6 +14,23 @@ from fastapi import HTTPException
 from ..config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def require_audio_decoder():
+    try:
+        return importlib.import_module("av")
+    except ImportError as error:
+        logger.warning("Hardware audio dependency unavailable: type=%s module=%s",
+                       type(error).__name__, getattr(error, "name", "av"))
+        raise HTTPException(503, "服务器音频组件 av 未安装或无法加载，请在项目Python环境安装依赖并重启") from None
+
+
+def audio_decoder_available() -> bool:
+    try:
+        require_audio_decoder()
+        return True
+    except HTTPException:
+        return False
 
 
 def rms(pcm: bytes) -> int:
@@ -56,7 +74,7 @@ async def recognize(pcm: bytes) -> str:
 
 
 def encode_reply(mp3: bytes) -> list[bytes]:
-    import av
+    av = require_audio_decoder()
     if len(mp3) > 8 * 1024 * 1024:
         raise ValueError("TTS audio too large")
     resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)

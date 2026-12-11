@@ -14,11 +14,13 @@ from .config import settings
 from .database import init_db
 from .routers import admin, devices, ota, voice, hardware_voice, activation
 from .services.identity import principal
+from .services.hardware_audio import audio_decoder_available
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     init_db()
+    audio_decoder_available()
     yield
 
 
@@ -89,4 +91,5 @@ def health() -> dict[str, object]:
         "llm_model": settings.llm_model if settings.llm_enabled else None,
         "requires_token": not settings.enable_test_access or bool(settings.api_access_token),
         "activation_version": 1,
+        "hardware_audio_ready": audio_decoder_available(),
     }
