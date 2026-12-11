@@ -1,0 +1,60 @@
+name: OJoy 硬件自检固件
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'xiaozhi-esp32-main/tests/ojoy_selftest/**'
+      - '.github/workflows/build_ojoy_selftest.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: xiaozhi-esp32-main/tests/ojoy_selftest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 验证触摸解码、录音电平和按钮边界
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror host_tests/test_math.cc -o /tmp/ojoy-tests
+          /tmp/ojoy-tests
+
+  firmware:
+    needs: host-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: espressif/idf:release-v6.1
+    defaults:
+      run:
+        working-directory: xiaozhi-esp32-main/tests/ojoy_selftest
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: 编译 ESP32-S3 独立自检并生成合并固件
+        run: |
+          source "$IDF_PATH/export.sh"
+          idf.py set-target esp32s3
+          idf.py build
+          idf.py merge-bin -o OJOY-SELFTEST-ESP32S3.bin
+      - name: 上传自检固件
+        uses: actions/upload-artifact@v4
+        with:
+          name: OJOY-SELFTEST-ESP32S3
+          path: |
+            xiaozhi-esp32-main/tests/ojoy_selftest/build/OJOY-SELFTEST-ESP32S3.bin
+            xiaozhi-esp32-main/tests/ojoy_selftest/README.md
+          if-no-files-found: error
+          retention-days: 30
+      - name: 上传失败日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OJOY-SELFTEST-build-logs
+          path: xiaozhi-esp32-main/tests/ojoy_selftest/build/log/
+          retention-days: 7
