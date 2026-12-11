@@ -43,6 +43,7 @@ class Settings:
     firmware_dir: str = os.getenv("FIRMWARE_DIR", str(BASE_DIR / "firmware"))
     admin_secret: str = os.getenv("ADMIN_SECRET", "aurora-admin-2026")
     api_access_token: str = os.getenv("API_ACCESS_TOKEN", "").strip()
+    enable_test_access: bool = _optional_bool("ENABLE_TEST_ACCESS") is True
 
     llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1")
     llm_api_key: str = _llm_api_key()

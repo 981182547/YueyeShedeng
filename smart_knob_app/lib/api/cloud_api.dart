@@ -8,13 +8,33 @@ import '../models/knob_models.dart';
 /// 直接复用标准库 dart:io HttpClient，不引入额外第三方网络依赖。
 /// 后端未部署或处于「模拟演示模式」时由 AppState 自动接管本地演示数据。
 class CloudApi {
+  // One product endpoint; customers never enter a server URL or shared secret.
+  static const productUrl = String.fromEnvironment(
+    'SPOTLIGHT_API_URL',
+    defaultValue: 'http://101.201.141.90:8000',
+  );
   String baseUrl;
   String? authToken;
 
-  CloudApi({
-    this.baseUrl = 'https://api.auroraspotlight.example.com',
-    this.authToken,
-  });
+  CloudApi({this.baseUrl = productUrl, this.authToken});
+
+  Future<Map<String, dynamic>> bindingChallenge(
+    String deviceId,
+    String clientId,
+  ) => _request(
+    'POST',
+    '/api/v1/activation/app/challenge',
+    body: {'device_id': deviceId, 'client_id': clientId},
+  );
+
+  Future<Map<String, dynamic>> completeBinding(
+    String challengeId,
+    String proof,
+  ) => _request(
+    'POST',
+    '/api/v1/activation/app/complete',
+    body: {'challenge_id': challengeId, 'proof': proof},
+  );
 
   Uri _uri(String path, [Map<String, String>? query]) {
     final clean = baseUrl.endsWith('/')

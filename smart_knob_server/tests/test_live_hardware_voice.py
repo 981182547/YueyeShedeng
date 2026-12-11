@@ -23,7 +23,7 @@ def main():
         print('LIVE_SOURCE_TTS_OK', len(pcm), flush=True)
         token = 'live-hardware-test-token'
         headers = {'Authorization':'Bearer '+token,'Device-Id':'02:11:22:33:44:66'}
-        with patch.object(hw,'settings',replace(hw.settings,api_access_token=token)):
+        with patch.object(hw,'settings',replace(hw.settings,api_access_token=token,enable_test_access=True)):
             with TestClient(app) as client:
                 with client.websocket_connect('/api/v1/hardware/voice',headers=headers) as socket:
                     socket.send_json({'type':'hello','version':1,'audio_params':{'format':'pcm','sample_rate':16000,'channels':1}})

@@ -5,6 +5,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../api/cloud_api.dart';
 import '../ble/ble_manager.dart';
@@ -25,12 +27,7 @@ class AppState extends ChangeNotifier {
   void Function(int tabIndex)? onNavigateTab;
 
   AppState(this.prefs) {
-    api = CloudApi(
-      baseUrl:
-          prefs.getString('server_url') ??
-          'https://api.auroraspotlight.example.com',
-      authToken: prefs.getString('auth_token'),
-    );
+    api = CloudApi();
     _audioCompleted = _audioPlayer.onPlayerComplete.listen((_) {
       if (_disposed) return;
       playingToneId = null;
@@ -43,6 +40,7 @@ class AppState extends ChangeNotifier {
   static Future<AppState> create() async {
     final st = AppState(await SharedPreferences.getInstance());
     st._loadPrefs();
+    await st._loadBinding(st.boundDeviceId);
     return st;
   }
 
@@ -247,16 +245,6 @@ class AppState extends ChangeNotifier {
     if (name.startsWith('Aurora-Camp')) {
       campModuleDetected = true;
     }
-    if (!demoMode) {
-      api.bindDevice(id, name, hasCampModule: hasCampModule).catchError((_) {});
-      api
-          .fetchQuota(id)
-          .then((q) {
-            aiQuota = q;
-            notifyListeners();
-          })
-          .catchError((_) {});
-    }
     notifyListeners();
   }
 
@@ -269,6 +257,9 @@ class AppState extends ChangeNotifier {
     if (demoMode) return;
     conn = c;
     if (c != ConnState.connected) {
+      _localNonce = '';
+      cloudSetupStatus = zh ? '请连接设备' : 'Connect your device';
+      hardwareVoiceOnline = false;
       _motorJogTimer?.cancel();
       _motorJogTimer = null;
       camp = camp.copyWith(
@@ -312,28 +303,157 @@ class AppState extends ChangeNotifier {
   String lastVoiceTranscript = '';
   String lastVoiceReply = '';
 
-  String get serverUrl => api.baseUrl;
-  String get serverToken => api.authToken ?? '';
-  Future<void> syncVoiceServer() async {
-    if (demoMode || ble == null || !isConnected) return;
-    if (serverToken.length < 16) {
-      _toast(zh ? '请先填写服务器访问口令' : 'Enter the server access token first');
+  static const _vault = FlutterSecureStorage();
+  String cloudSetupStatus = '请连接设备';
+  bool hardwareVoiceOnline = false;
+  bool _identityBusy = false;
+  bool _bindingInFlight = false;
+  String _credentialDevice = '', _bleKey = '', _localNonce = '';
+  int _credentialExpires = 0;
+  DateTime _lastBindAttempt = DateTime.fromMillisecondsSinceEpoch(0);
+  Map<String, dynamic>? _bindingChallenge;
+
+  String get _clientId {
+    var id = prefs.getString('installation_id');
+    if (id == null) {
+      final random = math.Random.secure();
+      id = List.generate(
+        16,
+        (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ).join();
+      prefs.setString('installation_id', id);
+    }
+    return id;
+  }
+
+  Future<void> _loadBinding(String did) async {
+    _credentialDevice = did;
+    api.authToken = null;
+    _bleKey = '';
+    _credentialExpires = 0;
+    try {
+      final saved = await _vault.read(key: 'binding_$did');
+      if (saved != null && _credentialDevice == did) {
+        final data = jsonDecode(saved) as Map<String, dynamic>;
+        api.authToken = data['access_token'] as String?;
+        _bleKey = data['ble_key'] as String? ?? '';
+        _credentialExpires = (data['expires_at'] as num?)?.toInt() ?? 0;
+      }
+    } catch (_) {
+      cloudSetupStatus = zh
+          ? '需要重新验证，请长按机身按键 3 秒'
+          : 'Hold the device button for 3 seconds to verify again';
+    }
+  }
+
+  Future<void> _identity(Map raw, String did) async {
+    if (_identityBusy || _disposed) return;
+    _identityBusy = true;
+    final peripheral = ble?.deviceId;
+    try {
+      if (_credentialDevice != did) await _loadBinding(did);
+      if (peripheral != ble?.deviceId || !isConnected) return;
+      hardwareVoiceOnline = raw['voice_online'] == true;
+      cloudSetupStatus =
+          raw['setup_message'] as String? ?? (zh ? '等待配网' : 'Set up Wi-Fi');
+      final nonce = raw['ble_nonce'] as String? ?? '';
+      if (nonce.isNotEmpty && nonce != _localNonce && _bleKey.length == 64) {
+        final key = List.generate(
+          32,
+          (i) => int.parse(_bleKey.substring(i * 2, i * 2 + 2), radix: 16),
+        );
+        final proof = Hmac(
+          sha256,
+          key,
+        ).convert(utf8.encode('local|$did|$nonce|$_clientId')).toString();
+        await ble?.send(
+          Protocol.jsonFrame(0x3d, {'client_id': _clientId, 'proof': proof}),
+        );
+        _localNonce = nonce;
+      }
+      final renew =
+          api.authToken == null ||
+          _credentialExpires <
+              DateTime.now().millisecondsSinceEpoch ~/ 1000 + 7 * 86400;
+      if (raw['activated'] == true &&
+          renew &&
+          !_bindingInFlight &&
+          _bindingChallenge == null &&
+          DateTime.now().difference(_lastBindAttempt).inSeconds >= 10) {
+        _lastBindAttempt = DateTime.now();
+        final challenge = await api.bindingChallenge(did, _clientId);
+        if (peripheral != ble?.deviceId || !isConnected) return;
+        _bindingChallenge = {
+          ...challenge,
+          'client_id': _clientId,
+          'peripheral': peripheral,
+        };
+        await ble?.send(
+          Protocol.jsonFrame(0x3c, {...challenge, 'client_id': _clientId}),
+        );
+        Future<void>.delayed(const Duration(seconds: 12), () {
+          if (_bindingChallenge?['challenge_id'] == challenge['challenge_id']) {
+            _bindingChallenge = null;
+          }
+        });
+      }
+      if (api.authToken != null && raw['local_authorized'] == true) {
+        cloudSetupStatus = hardwareVoiceOnline
+            ? (zh ? '已绑定 · 语音在线' : 'Bound · Voice online')
+            : (zh ? '已绑定 · 等待语音连接' : 'Bound · Voice connecting');
+      }
+    } catch (_) {
+      cloudSetupStatus = zh
+          ? '自动验证暂未完成，将自动重试'
+          : 'Verification pending; retrying automatically';
+    } finally {
+      _identityBusy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> _completeBinding(Map event) async {
+    final challenge = _bindingChallenge;
+    if (challenge == null ||
+        event['challenge_id'] != challenge['challenge_id']) {
       return;
     }
-    await ble!.send(Protocol.voiceServer(serverUrl, serverToken));
-  }
-
-  void setServerToken(String token) {
-    api.authToken = token.trim();
-    prefs.setString('auth_token', api.authToken!);
-    notifyListeners();
-  }
-
-  void setServerUrl(String url) {
-    api.baseUrl = url.trim();
-    prefs.setString('server_url', api.baseUrl);
-    notifyListeners();
-    _toast(zh ? '后台地址已保存' : 'Server URL saved');
+    if (_bindingInFlight) return;
+    _bindingInFlight = true;
+    _bindingChallenge = null;
+    try {
+      final result = await api.completeBinding(
+        challenge['challenge_id'] as String,
+        event['proof'] as String,
+      );
+      final did = result['device_id'] as String;
+      await _vault.write(key: 'binding_$did', value: jsonEncode(result));
+      if (_disposed ||
+          did != boundDeviceId ||
+          challenge['peripheral'] != ble?.deviceId) {
+        return;
+      }
+      await _loadBinding(did);
+      await ble?.send(
+        Protocol.jsonFrame(0x3c, {...challenge, 'receipt': result['receipt']}),
+      );
+      _localNonce = '';
+      await api.bindDevice(did, boundDeviceName, hasCampModule: hasCampModule);
+      await api.updateAiConfig(
+        deviceId: did,
+        enabled: aiEnabled,
+        roleId: aiRoleId,
+        toneId: aiToneId,
+        longTermMemory: aiQuota.longTermMemory,
+      );
+      aiQuota = await api.fetchQuota(did);
+      _toast(zh ? '设备已自动激活并绑定，可以使用了' : 'Device activated and bound');
+    } catch (_) {
+      cloudSetupStatus = zh ? '绑定未完成，将自动重试' : 'Binding pending; retrying';
+    } finally {
+      _bindingInFlight = false;
+    }
+    if (!_disposed) notifyListeners();
   }
 
   // ---- 设备 Notify 消息分发 ----
@@ -346,8 +466,15 @@ class AppState extends ChangeNotifier {
         final text = event['text'] as String? ?? '';
         if (event['event'] == 'stt') lastVoiceTranscript = text;
         if (event['event'] == 'reply') lastVoiceReply = text;
-        if (event['event'] == 'server_saved') {
-          _toast(zh ? '硬件已保存服务器配置' : 'Hardware saved server settings');
+        if (event['event'] == 'binding_proof') {
+          unawaited(_completeBinding(event));
+        }
+        if (event['event'] == 'pairing_required') {
+          _toast(
+            zh
+                ? '请长按机身按键 3 秒，允许此手机绑定'
+                : 'Hold the device button for 3 seconds to allow binding',
+          );
         } else if (event['event'] == 'error') {
           _toast(text);
         }
@@ -364,20 +491,8 @@ class AppState extends ChangeNotifier {
           final key = 'hardware_id_${ble?.deviceId ?? savedDeviceId}';
           if (prefs.getString(key) != did) {
             prefs.setString(key, did);
-            unawaited(api.bindDevice(did, boundDeviceName).catchError((_) {}));
-            unawaited(
-              api
-                  .updateAiConfig(
-                    deviceId: did,
-                    enabled: aiEnabled,
-                    roleId: aiRoleId,
-                    toneId: aiToneId,
-                    longTermMemory: aiQuota.longTermMemory,
-                  )
-                  .catchError((_) {}),
-            );
-            unawaited(syncVoiceServer());
           }
+          if (raw['auth_version'] == 1) unawaited(_identity(raw as Map, did));
         }
       } catch (_) {}
     }

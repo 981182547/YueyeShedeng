@@ -15,6 +15,7 @@ from ..database import ensure_device, get_conn
 from ..schemas import VoiceChatRequest
 from ..services.hardware_audio import download_reply, recognize, rms
 from ..services.tts import synthesize
+from ..services.identity import principal
 from .voice import voice_chat
 
 router = APIRouter(tags=["Hardware Voice"])
@@ -157,7 +158,9 @@ async def voice_socket(ws: WebSocket):
     expected = settings.api_access_token
     supplied = ws.headers.get("authorization", "")
     device_id = ws.headers.get("device-id", "").lower()
-    if not expected or not secrets.compare_digest(supplied.encode(), ("Bearer " + expected).encode()):
+    token = supplied.removeprefix("Bearer ") if supplied.startswith("Bearer ") else ""
+    test_access = settings.enable_test_access and expected and secrets.compare_digest(supplied.encode(), ("Bearer " + expected).encode())
+    if not test_access and principal(token, hardware=True) != device_id:
         await ws.close(code=1008)
         return
     if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", device_id) or device_id in _online or len(_online) >= 8:
@@ -178,6 +181,9 @@ async def voice_socket(ws: WebSocket):
         while True:
             message = await asyncio.wait_for(ws.receive(), 180)
             if message["type"] == "websocket.disconnect":
+                break
+            if not test_access and principal(token, hardware=True) != device_id:
+                await ws.close(code=1008)
                 break
             await session.handle(message)
     except (WebSocketDisconnect, asyncio.TimeoutError):

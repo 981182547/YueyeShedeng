@@ -22,7 +22,7 @@ HEADERS = {"Authorization":"Bearer "+TOKEN,"Device-Id":"02:11:22:33:44:55"}
 
 class HardwareTests(unittest.TestCase):
     def setUp(self):
-        self.settings = patch.object(hw,"settings",replace(hw.settings,api_access_token=TOKEN))
+        self.settings = patch.object(hw,"settings",replace(hw.settings,api_access_token=TOKEN,enable_test_access=True))
         self.settings.start()
         self.client = TestClient(app)
         self.client.__enter__()

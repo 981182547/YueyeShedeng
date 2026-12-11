@@ -11,7 +11,7 @@ def main() -> None:
     from app.config import settings
     import uvicorn
 
-    if len(settings.api_access_token) < 16 or not settings.api_access_token.isascii():
+    if settings.enable_test_access and (len(settings.api_access_token) < 16 or not settings.api_access_token.isascii()):
         raise SystemExit("Set API_ACCESS_TOKEN to 16+ ASCII characters in .env first.")
     if not settings.admin_secret or settings.admin_secret in {"aurora-admin-2026", "change-me-in-production"}:
         raise SystemExit("Set a unique ADMIN_SECRET in .env first.")

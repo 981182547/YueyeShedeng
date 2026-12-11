@@ -9,6 +9,27 @@ from typing import Iterator
 from .config import settings
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS device_identity (
+    device_id TEXT PRIMARY KEY,
+    factory_key TEXT NOT NULL,
+    device_token_hash TEXT UNIQUE,
+    owner_id TEXT NOT NULL DEFAULT '',
+    disabled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS identity_challenges (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    client_id TEXT NOT NULL DEFAULT '',
+    nonce TEXT NOT NULL,
+    expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_sessions (
+    token_hash TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    expires INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS devices (
     device_id TEXT PRIMARY KEY,
     alias TEXT NOT NULL DEFAULT 'Aurora-Knob',

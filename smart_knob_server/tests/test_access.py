@@ -15,7 +15,7 @@ module = importlib.import_module('app.main')
 class AccessTests(unittest.TestCase):
     def test_cloud_token_protects_routes(self):
         token = 'cloud-test-token-123456'
-        with patch.object(module, 'settings', replace(module.settings, api_access_token=token)):
+        with patch.object(module, 'settings', replace(module.settings, api_access_token=token, enable_test_access=True)):
             with TestClient(module.app) as client:
                 health = client.get('/health')
                 self.assertEqual(health.status_code, 200)
@@ -26,7 +26,7 @@ class AccessTests(unittest.TestCase):
                 self.assertEqual(client.get('/api/v1/voice/voices', headers={'Authorization': f'Bearer {token}'}).status_code, 200)
 
     def test_local_mode_stays_compatible(self):
-        with patch.object(module, 'settings', replace(module.settings, api_access_token='')):
+        with patch.object(module, 'settings', replace(module.settings, api_access_token='', enable_test_access=True)):
             with TestClient(module.app) as client:
                 self.assertEqual(client.get('/api/v1/voice/voices').status_code, 200)
 

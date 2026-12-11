@@ -17,31 +17,6 @@ class DeviceScreen extends StatefulWidget {
 }
 
 class _DeviceScreenState extends State<DeviceScreen> {
-  late final TextEditingController _serverCtrl;
-  late final TextEditingController _tokenCtrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _serverCtrl = TextEditingController(text: widget.state.serverUrl);
-    _tokenCtrl = TextEditingController(text: widget.state.serverToken);
-  }
-
-  @override
-  void didUpdateWidget(covariant DeviceScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (_serverCtrl.text.isEmpty && widget.state.serverUrl.isNotEmpty) {
-      _serverCtrl.text = widget.state.serverUrl;
-    }
-  }
-
-  @override
-  void dispose() {
-    _serverCtrl.dispose();
-    _tokenCtrl.dispose();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final st = widget.state;
@@ -930,87 +905,30 @@ class _DeviceScreenState extends State<DeviceScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        // FastAPI 后台服务器地址
         _Card(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _CardTitle(
-                icon: Icons.dns_rounded,
-                color: AppColors.textLo,
-                title: s.serverConfig,
+                icon: Icons.cloud_done_rounded,
+                color: st.hardwareVoiceOnline
+                    ? AppColors.online
+                    : AppColors.cyan,
+                title: zh ? '设备激活与绑定' : 'Activation & binding',
               ),
               const SizedBox(height: 10),
-              TextField(
-                controller: _tokenCtrl,
-                obscureText: true,
-                enableSuggestions: false,
-                autocorrect: false,
-                style: const TextStyle(color: AppColors.textHi, fontSize: 12.5),
-                decoration: InputDecoration(
-                  labelText: zh ? '测试服务器访问口令' : 'Test server access token',
-                  helperText: zh ? '填写服务器 API_ACCESS_TOKEN，保存时同步到已连接的语音板' : 'Use API_ACCESS_TOKEN; save to sync to the connected voice board',
-                  helperMaxLines: 2,
-                  filled: true,
-                  fillColor: AppColors.surfaceHi,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
+              Text(
+                st.demoMode
+                    ? (zh ? '演示设备' : 'Demo device')
+                    : st.cloudSetupStatus,
+                style: const TextStyle(color: AppColors.textHi, fontSize: 13),
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _serverCtrl,
-                      keyboardType: TextInputType.url,
-                      style: const TextStyle(
-                        color: AppColors.textHi,
-                        fontSize: 12.5,
-                        fontFamily: 'monospace',
-                      ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        filled: true,
-                        fillColor: AppColors.surfaceHi,
-                        hintText: 'https://api.example.com',
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: const BorderSide(color: AppColors.border),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () {
-                      FocusScope.of(context).unfocus();
-                      st.setServerUrl(_serverCtrl.text);
-                      st.setServerToken(_tokenCtrl.text);
-                      st.syncVoiceServer();
-                    },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.surfaceHi,
-                      foregroundColor: AppColors.cyan,
-                      side: const BorderSide(color: AppColors.border),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    child: Text(
-                      s.save,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
+              const SizedBox(height: 6),
+              Text(
+                zh
+                    ? '连接设备并配置 Wi-Fi 后自动完成，默认角色和音色可直接使用。更换手机时，长按机身按键 3 秒允许重新绑定。'
+                    : 'Connect your device and set up Wi-Fi. Activation is automatic. Hold the device button for 3 seconds to bind a new phone.',
+                style: const TextStyle(color: AppColors.textLo, fontSize: 12),
               ),
             ],
           ),

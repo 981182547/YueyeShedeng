@@ -7,7 +7,7 @@ def main() -> None:
     server = Path(__file__).resolve().parents[1]
     target = server / "data" / "deploy" / "spotlight-server-baota.zip"
     target.parent.mkdir(parents=True, exist_ok=True)
-    files = [server / name for name in ("run_server.py", "prepare_server.py", "requirements.txt")]
+    files = [server / name for name in ("run_server.py", "prepare_server.py", "provision_device.py", "requirements.txt")]
     files += list((server / "app").rglob("*.py"))
     files += list((server / "deploy").glob("*"))
     with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:

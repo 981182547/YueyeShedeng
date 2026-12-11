@@ -11,6 +11,7 @@ extern "C" {
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+void ble_store_config_init(void);
 }
 
 namespace {
@@ -26,6 +27,7 @@ const ble_uuid128_t tx =
                      0xa3, 0xb5, 0x03, 0x00, 0x40, 0x6e);
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<bool> subscribed{false};
+std::atomic<bool> encrypted{false};
 uint16_t tx_handle;
 uint8_t address_type;
 SemaphoreHandle_t send_mutex;
@@ -35,15 +37,26 @@ void Advertise();
 int Gap(struct ble_gap_event *event, void *) {
   if (event->type == BLE_GAP_EVENT_CONNECT) {
     input.clear();
-    if (!event->connect.status)
+    encrypted = false;
+    if (!event->connect.status) {
       connection = event->connect.conn_handle;
-    else
+      ble_gap_security_initiate(connection);
+    } else
       Advertise();
+    if (receiver)
+      receiver(0xf2, {});
   } else if (event->type == BLE_GAP_EVENT_DISCONNECT) {
     connection = BLE_HS_CONN_HANDLE_NONE;
     subscribed = false;
+    encrypted = false;
     input.clear();
+    if (receiver)
+      receiver(0xf2, {});
     Advertise();
+  } else if (event->type == BLE_GAP_EVENT_ENC_CHANGE) {
+    ble_gap_conn_desc desc{};
+    if (!event->enc_change.status && ble_gap_conn_find(connection, &desc) == 0)
+      encrypted = desc.sec_state.encrypted;
   } else if (event->type == BLE_GAP_EVENT_SUBSCRIBE &&
              event->subscribe.attr_handle == tx_handle) {
     subscribed = event->subscribe.cur_notify;
@@ -97,6 +110,11 @@ int Access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctx, void *) {
     if (input.size() < length + 4)
       break;
     const uint8_t op = input[1];
+    // Internal control events can only originate from firmware tasks.
+    if (op >= 0x80) {
+      input.clear();
+      return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
     std::vector<uint8_t> payload(input.begin() + 4, input.begin() + 4 + length);
     input.erase(input.begin(), input.begin() + 4 + length);
     receiver(op, std::move(payload));
@@ -112,12 +130,21 @@ void OJoyBle::Start(
   receiver = std::move(receive);
   send_mutex = xSemaphoreCreateMutex();
   ESP_ERROR_CHECK(nimble_port_init());
+  ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+  ble_hs_cfg.sm_sc = 1;
+  ble_hs_cfg.sm_bonding = 1;
+  ble_hs_cfg.sm_our_key_dist =
+      BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+  ble_hs_cfg.sm_their_key_dist =
+      BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+  ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+  ble_store_config_init();
   ble_svc_gap_init();
   ble_svc_gatt_init();
   ble_svc_gap_device_name_set("Aurora-Knob-OJoy");
   characteristics[0].uuid = &rx.u;
   characteristics[0].access_cb = Access;
-  characteristics[0].flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP;
+  characteristics[0].flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC;
   characteristics[1].uuid = &tx.u;
   characteristics[1].flags = BLE_GATT_CHR_F_NOTIFY;
   characteristics[1].val_handle = &tx_handle;
@@ -137,7 +164,7 @@ void OJoyBle::Start(
 }
 
 bool OJoyBle::Connected() {
-  return connection != BLE_HS_CONN_HANDLE_NONE && subscribed;
+  return connection != BLE_HS_CONN_HANDLE_NONE && subscribed && encrypted;
 }
 
 void OJoyBle::Send(uint8_t op, const std::vector<uint8_t> &payload) {

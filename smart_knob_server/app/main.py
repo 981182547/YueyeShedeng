@@ -12,7 +12,8 @@ from fastapi.responses import JSONResponse
 
 from .config import settings
 from .database import init_db
-from .routers import admin, devices, ota, voice, hardware_voice
+from .routers import admin, devices, ota, voice, hardware_voice, activation
+from .services.identity import principal
 
 
 @asynccontextmanager
@@ -24,7 +25,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="SPOTLIGHT 2.0 Cloud API",
     description="车载智能语音旋钮 2.0（射灯 + 露营机构选配）FastAPI 后端：多轮记忆 AI 对话、套餐卡密与 OTA 管理",
-    version="2.1.0",
+    version="2.2.0",
     lifespan=lifespan,
 )
 
@@ -41,17 +42,38 @@ app.include_router(devices.router)
 
 @app.middleware("http")
 async def test_access_control(request, call_next):
-    token = settings.api_access_token
-    if token and request.method != "OPTIONS" and request.url.path != "/health":
-        auth = request.headers.get("authorization", "")
-        if not secrets.compare_digest(auth.encode(), f"Bearer {token}".encode()):
-            return JSONResponse({"detail": "访问口令不正确，请在设备页填写服务器访问口令"}, status_code=401)
+    path = request.url.path
+    public = {"/health", "/api/v1/activation/device/challenge", "/api/v1/activation/device/complete",
+              "/api/v1/activation/app/challenge", "/api/v1/activation/app/complete"}
+    if request.method == "OPTIONS" or path in public:
+        return await call_next(request)
+    auth = request.headers.get("authorization", "")
+    token = auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else ""
+    if path.startswith("/api/v1/admin/") and settings.admin_secret not in {"", "aurora-admin-2026", "change-me-in-production"}:
+        if secrets.compare_digest(request.headers.get("x-admin-key", "").encode(), settings.admin_secret.encode()):
+            return await call_next(request)
+    if settings.enable_test_access and (not settings.api_access_token or secrets.compare_digest(token.encode(), settings.api_access_token.encode())):
+        return await call_next(request)
+    device_id = principal(token)
+    if not device_id:
+        return JSONResponse({"detail": "请连接设备完成自动绑定验证"}, status_code=401)
+    allowed = path in {"/api/v1/voice/voices", "/api/v1/ota/latest"}
+    if path.startswith(f"/api/v1/devices/{device_id}/"):
+        allowed = path.rsplit("/", 1)[-1] in {"quota", "ai-config", "modules", "memory", "redeem"}
+    if path in {"/api/v1/devices/bind", "/api/v1/voice/tts", "/api/v1/voice/chat"}:
+        try:
+            allowed = (await request.json()).get("device_id") == device_id
+        except (ValueError, AttributeError):
+            allowed = False
+    if not allowed:
+        return JSONResponse({"detail": "无权访问其他设备或管理接口"}, status_code=403)
     return await call_next(request)
 
 app.include_router(voice.router)
 app.include_router(hardware_voice.router)
 app.include_router(ota.router)
 app.include_router(admin.router)
+app.include_router(activation.router)
 
 fw_dir = Path(settings.firmware_dir)
 fw_dir.mkdir(parents=True, exist_ok=True)
@@ -65,5 +87,6 @@ def health() -> dict[str, object]:
         "version": app.version,
         "llm_mode": "llm" if settings.llm_enabled else "local_fallback",
         "llm_model": settings.llm_model if settings.llm_enabled else None,
-        "requires_token": bool(settings.api_access_token),
+        "requires_token": not settings.enable_test_access or bool(settings.api_access_token),
+        "activation_version": 1,
     }

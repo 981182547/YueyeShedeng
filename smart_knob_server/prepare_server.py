@@ -13,7 +13,7 @@ def main() -> None:
     if env.exists():
         raise SystemExit(".env already exists; edit it in Baota Files. Existing settings were kept.")
     key = getpass("Bailian API Key (hidden input): ").strip()
-    if not key or not key.isascii() or any(c.isspace() for c in key):
+    if not key.startswith("sk-") or not key.isascii() or any(c.isspace() for c in key):
         raise SystemExit("Invalid key: input one non-empty API key, without spaces or line breaks.")
     token = secrets.token_urlsafe(24)
     admin = secrets.token_urlsafe(32)
@@ -27,7 +27,7 @@ def main() -> None:
     for name in ("data", "firmware"):
         (directory / name).mkdir(exist_ok=True)
     print("Server configuration ready. Keep .env private.")
-    print("App Device page -> server access token: " + token)
+    print("Customers bind automatically; factory-enroll each unit with provision_device.py.")
     print("Start command: python run_server.py")
     print("Health check: http://127.0.0.1:8000/health")
 

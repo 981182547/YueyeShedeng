@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import importlib
 import tempfile
 import unittest
 from dataclasses import replace
@@ -14,6 +15,7 @@ os.environ["DB_PATH"] = _tmp.name + "/tts.db"
 
 from app.main import app
 from app.services import tts
+main = importlib.import_module('app.main')
 
 HTTP_CLIENT = httpx.AsyncClient
 
@@ -23,12 +25,15 @@ class TtsTests(unittest.TestCase):
         tts._cache.clear()
         self.config = patch.object(tts, "settings", replace(tts.settings, llm_api_key="mock-key"))
         self.config.start()
+        self.access = patch.object(main, 'settings', replace(main.settings, enable_test_access=True, api_access_token=''))
+        self.access.start()
         self.client = TestClient(app)
         self.client.__enter__()
 
     def tearDown(self):
         self.client.__exit__(None, None, None)
         self.config.stop()
+        self.access.stop()
 
     def mock_upstream(self, response, seen):
         def handler(request):

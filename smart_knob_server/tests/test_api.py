@@ -10,6 +10,7 @@ os.environ["DB_PATH"] = str(Path(_tmp.name) / "test_smart_knob.db")
 os.environ["LLM_API_KEY"] = ""  # 显式验证本地多轮语义引擎与记忆持久化
 os.environ["DASHSCOPE_API_KEY"] = ""
 os.environ["ADMIN_SECRET"] = "test-secret"
+os.environ["ENABLE_TEST_ACCESS"] = "true"
 
 from fastapi.testclient import TestClient  # noqa: E402
 

@@ -25,18 +25,18 @@
        curl http://127.0.0.1:8000/health
    预期status=ok、llm_mode=llm、requires_token=true。
 
-6. 推荐在宝塔给Python项目配置域名、外网映射和SSL证书，App填写https://你的域名。
+6. 推荐在宝塔给Python项目配置域名、外网映射和SSL证书，正式版App/固件内置该HTTPS入口，客户不填写地址。
    Nginx反向代理到http://127.0.0.1:8000，读取超时设120秒，保留Authorization请求头。
    不要添加指向项目源码目录的静态/PHP站点，否则可能泄露.env和数据库。
    若临时用公网IP:8000测试，阿里云安全组和宝塔防火墙都要允许TCP8000，
    访问口令会经HTTP传输，不适合长期使用；iPhone优先使用有效证书的HTTPS。
    配好反向代理后可将.env中APP_HOST改为127.0.0.1并重启，只对外开放HTTPS端口。
 
-7. 手机安装带“测试服务器访问口令”输入框的新版App，在设备页保存：
-       服务器地址：https://你的域名（结尾不加/health）
-       访问口令：初始化输出的API_ACCESS_TOKEN
-   关闭演示模式，AI语音页点试听。/health不需要口令，其余接口需要Bearer口令。
-   App不保存百炼Key，只保存上述测试访问口令。
+7. 新版App使用自动激活绑定，不再填写服务器地址或访问口令。
+   按同目录ACTIVATION.md先完成这块测试板的出厂身份登记，再给客户使用。
+   客户只需蓝牙连接设备、选择Wi-Fi、输入Wi-Fi密码。
+   旧共享口令模式默认关闭；仅开发联调可明确设置ENABLE_TEST_ACCESS=true。
+   API_ACCESS_TOKEN不是设备身份密钥，也不下发给客户。
 
 8. 更新时仅替换源码；保留.env、data/、firmware/和虚拟环境。
    SQLite备份使用SQLite在线备份工具，或停服务后复制整个data目录。

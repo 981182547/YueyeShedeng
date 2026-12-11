@@ -12,10 +12,12 @@
 #include "esp_wn_models.h"
 #include "freertos/queue.h"
 #include "hardware.h"
+#include "identity.h"
 #include "light_state.h"
 #include "model_path.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -30,15 +32,20 @@ std::atomic<Phase> phase{Offline};
 std::atomic<bool> wifi_up{false}, ws_up{false}, recording{false}, ending{false};
 std::atomic<bool> reconnect{true}, report_dirty{true};
 std::atomic<int> level{0};
+std::atomic<int> wifi_state{0};
 std::atomic<int> turn_id{0};
 std::atomic<bool> ai_enabled{true};
+std::atomic<bool> activated{false}, factory_ready{false},
+    local_authorized{false};
+std::atomic<int64_t> pairing_until{0};
 ojoy::Devices devices;
 ojoy::Screen screen;
 ojoy::Audio audio;
 spotlight::LightState lights;
 std::mutex state_mutex, socket_mutex, config_mutex;
-std::string ssid, password, server = "http://101.201.141.90:8000", token,
-                            device_id;
+std::string ssid, password, server = identity::kServer, token, device_id;
+std::string owner_id, ble_nonce, pending_id, pending_nonce, pending_client;
+int64_t pending_until = 0;
 esp_websocket_client_handle_t socket_client = nullptr;
 QueueHandle_t controls, playback;
 struct Pcm {
@@ -188,15 +195,24 @@ void WifiConfig() {
                  sizeof(cfg.sta.password) - 1);
   }
   esp_wifi_disconnect();
+  wifi_state = 1;
   esp_wifi_set_config(WIFI_IF_STA, &cfg);
   esp_wifi_connect();
 }
-void WifiEvent(void *, esp_event_base_t base, int32_t id, void *) {
+void WifiEvent(void *, esp_event_base_t base, int32_t id, void *data) {
   if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     wifi_up = true;
+    wifi_state = 2;
     reconnect = true;
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
     wifi_up = false;
+    const auto reason =
+        static_cast<wifi_event_sta_disconnected_t *>(data)->reason;
+    wifi_state = (reason == WIFI_REASON_AUTH_FAIL ||
+                  reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+                  reason == WIFI_REASON_HANDSHAKE_TIMEOUT)
+                     ? 3
+                     : 0;
     ws_up = false;
     recording = false;
     phase = Offline;
@@ -250,6 +266,19 @@ void SocketEvent(void *, esp_event_base_t, int32_t id, void *event) {
   }
 }
 void Handle(uint8_t op, const std::vector<uint8_t> &data) {
+  if (op == 0xf2) {
+    std::lock_guard<std::mutex> guard(config_mutex);
+    local_authorized = false;
+    ble_nonce = identity::Random(32);
+    pending_id.clear();
+    report_dirty = true;
+    return;
+  }
+  if (op == 0xf3) {
+    pairing_until = esp_timer_get_time() + 120000000;
+    Event("pairing_open", "已允许新手机绑定，2 分钟内有效");
+    return;
+  }
   if (op == 0xf1) {
     // ws_up permits sending but phase stays Offline until server confirms
     // format.
@@ -263,6 +292,74 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data) {
           ? nullptr
           : cJSON_ParseWithLength(reinterpret_cast<const char *>(data.data()),
                                   data.size());
+  if (op == 0x3c && json) {
+    std::lock_guard<std::mutex> guard(config_mutex);
+    const auto id = String(json, "challenge_id"), nonce = String(json, "nonce"),
+               client = String(json, "client_id"),
+               receipt = String(json, "receipt");
+    const auto now = esp_timer_get_time();
+    if (!identity::Hex(id, 32) || !identity::Hex(nonce, 64) ||
+        !identity::Hex(client, 32)) {
+      cJSON_Delete(json);
+      return;
+    }
+    if (!receipt.empty()) {
+      if (id == pending_id && nonce == pending_nonce &&
+          client == pending_client && now < pending_until &&
+          identity::Equal(
+              receipt, identity::Sign(identity::Message("bound", device_id, id,
+                                                        nonce, client)))) {
+        owner_id = client;
+        Save("owner", owner_id);
+        local_authorized = true;
+        pairing_until = 0;
+        pending_id.clear();
+        Event("bound");
+      }
+    } else if (factory_ready && activated &&
+               (now < pairing_until ||
+                (client == owner_id && local_authorized))) {
+      pending_id = id;
+      pending_nonce = nonce;
+      pending_client = client;
+      pending_until = now + 120000000;
+      auto *response = cJSON_CreateObject();
+      cJSON_AddStringToObject(response, "event", "binding_proof");
+      cJSON_AddStringToObject(response, "challenge_id", id.c_str());
+      cJSON_AddStringToObject(
+          response, "proof",
+          identity::Sign(
+              identity::Message("bind", device_id, id, nonce, client))
+              .c_str());
+      BleJson(0x3b, response);
+    } else
+      Event("pairing_required");
+    cJSON_Delete(json);
+    return;
+  }
+  if (op == 0x3d && json) {
+    std::lock_guard<std::mutex> guard(config_mutex);
+    const auto client = String(json, "client_id"),
+               proof = String(json, "proof");
+    if (!owner_id.empty() && client == owner_id &&
+        identity::Equal(proof,
+                        identity::SignWith(identity::Sign("owner|" + owner_id),
+                                           "local|" + device_id + "|" +
+                                               ble_nonce + "|" + client))) {
+      local_authorized = true;
+      // A fresh nonce is generated for every BLE connection.
+      Event("local_ready");
+    } else
+      Event("pairing_required");
+    cJSON_Delete(json);
+    return;
+  }
+  if (op < 0xf0 && op != 0x15 && op != 0x30 && !local_authorized &&
+      esp_timer_get_time() >= pairing_until) {
+    Event("pairing_required");
+    cJSON_Delete(json);
+    return;
+  }
   if (op == 0xf0 && json) {
     const auto kind = String(json, "type");
     if ((kind == "stt" || kind == "tts" || kind == "recording_stop" ||
@@ -306,24 +403,8 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data) {
       SendJson(ack);
     } else if (kind == "alert")
       Event("error", String(json, "message"));
-  } else if (op == 0x3a && json) {
-    auto url = String(json, "url"), secret = String(json, "token");
-    if ((url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0) &&
-        url.size() < 220 && secret.size() >= 16 && secret.size() < 256 &&
-        secret.find_first_of("\r\n ") == std::string::npos) {
-      while (!url.empty() && url.back() == '/')
-        url.pop_back();
-      {
-        std::lock_guard<std::mutex> guard(config_mutex);
-        server = url;
-        token = secret;
-        Save("server", server);
-        Save("token", token);
-      }
-      reconnect = true;
-      Event("server_saved");
-    } else
-      Event("error", "服务器地址或访问口令格式不正确");
+  } else if (op == 0x3a) {
+    Event("error", "服务入口由产品固件管理，无需填写口令");
   } else if (op == 0x32 && json) {
     const auto network = String(json, "ssid"), key = String(json, "pwd");
     if (!network.empty() && network.size() <= 32 && key.size() <= 63) {
@@ -407,11 +488,47 @@ void ControlTask(void *) {
 }
 void NetworkTask(void *) {
   int retry = 0;
+  int failures = 0;
+  int64_t next_activation = 0, offline_since = 0;
   while (true) {
     if (!wifi_up) {
       if (++retry % 5 == 0)
         esp_wifi_connect();
       vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+    if (!factory_ready) {
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+    if (!activated) {
+      if (esp_timer_get_time() < next_activation) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        continue;
+      }
+      auto credential = identity::Activate(device_id);
+      if (credential.empty()) {
+        const int delay_seconds =
+            std::min(60, 5 * (1 << std::min(failures++, 3)));
+        next_activation = esp_timer_get_time() + delay_seconds * 1000000LL;
+        Event("activation_pending", "正在重试设备激活");
+        continue;
+      }
+      {
+        std::lock_guard<std::mutex> guard(config_mutex);
+        token = credential;
+        Save("device_token", token);
+      }
+      activated = true;
+      failures = 0;
+      reconnect = true;
+      offline_since = esp_timer_get_time();
+    }
+    if (ws_up)
+      offline_since = esp_timer_get_time();
+    else if (offline_since && esp_timer_get_time() - offline_since > 45000000) {
+      activated = false;
+      offline_since = 0;
       continue;
     }
     if (reconnect.exchange(false) || !socket_client) {
@@ -526,11 +643,25 @@ void Report() {
                        uint8_t(snapshot.mask >> 8), uint8_t(snapshot.mask), 3});
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-test-0.2.0");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-test-0.3.0");
   cJSON_AddBoolToObject(telemetry, "flk", false);
   cJSON_AddNumberToObject(telemetry, "caps", 1);
   cJSON_AddBoolToObject(telemetry, "test", true);
   cJSON_AddBoolToObject(telemetry, "voice_online", ws_up);
+  cJSON_AddNumberToObject(telemetry, "auth_version", 1);
+  cJSON_AddBoolToObject(telemetry, "activated", activated);
+  cJSON_AddBoolToObject(telemetry, "local_authorized", local_authorized);
+  const char *setup = !factory_ready ? "设备未出厂登记，请联系售后"
+                      : !wifi_up     ? "请选择 Wi-Fi 并输入密码"
+                      : !activated   ? "网络已连接，正在激活设备"
+                      : !ws_up       ? "设备已激活，正在连接语音服务"
+                                     : "设备在线，等待手机验证绑定";
+  cJSON_AddStringToObject(telemetry, "setup_message", setup);
+  {
+    std::lock_guard<std::mutex> guard(config_mutex);
+    cJSON_AddStringToObject(telemetry, "ble_nonce", ble_nonce.c_str());
+    cJSON_AddBoolToObject(telemetry, "bound", !owner_id.empty());
+  }
   uint8_t motion[12]{};
   if (devices.imu_ok() &&
       devices.Read(devices.imu_address(), 0x35, motion, 12)) {
@@ -547,7 +678,7 @@ void Report() {
     cJSON_AddNumberToObject(telemetry, "bat", soc[0]);
   BleJson(0x21, telemetry);
   auto *wifi = cJSON_CreateObject();
-  cJSON_AddNumberToObject(wifi, "st", wifi_up ? 2 : 0);
+  cJSON_AddNumberToObject(wifi, "st", wifi_state);
   {
     std::lock_guard<std::mutex> guard(config_mutex);
     cJSON_AddStringToObject(wifi, "s", ssid.c_str());
@@ -560,14 +691,18 @@ extern "C" void app_main() {
   ESP_ERROR_CHECK(nvs_flash_init());
   ssid = Load("ssid");
   password = Load("password");
-  server = Load("server", "http://101.201.141.90:8000");
-  token = Load("token");
+  server = identity::kServer;
+  owner_id = Load("owner");
   uint8_t mac[6];
   ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_STA));
   char id[18];
   std::snprintf(id, sizeof(id), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1],
                 mac[2], mac[3], mac[4], mac[5]);
   device_id = id;
+  factory_ready = identity::Init(device_id);
+  ble_nonce = identity::Random(32);
+  if (owner_id.empty())
+    pairing_until = esp_timer_get_time() + 300000000;
   gpio_set_direction(ojoy::kAmp, GPIO_MODE_OUTPUT);
   gpio_set_level(ojoy::kAmp, 0);
   gpio_set_direction(ojoy::kButton, GPIO_MODE_INPUT);
@@ -602,11 +737,13 @@ extern "C" void app_main() {
       ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
   };
   task(ControlTask, "control", 8192, 4);
-  task(NetworkTask, "network", 6144, 3);
+  task(NetworkTask, "network", 10240, 3);
   task(CaptureTask, "capture", 8192, 5);
   task(PlaybackTask, "playback", 4096, 5);
   int last_button = gpio_get_level(ojoy::kButton), idle_button = last_button;
   bool held = false;
+  bool pair_opened = false;
+  int64_t held_since = 0;
   int64_t last_change = 0, next_report = 0, next_draw = 0;
   ESP_LOGI(TAG,
            "OJoy test board %s; configure Wi-Fi and server through App BLE. No "
@@ -630,6 +767,18 @@ extern "C" void app_main() {
     if (!down && held)
       StopRecording();
     held = down;
+    if (down && !held_since)
+      held_since = now;
+    if (!down) {
+      held_since = 0;
+      pair_opened = false;
+    }
+    if (down && !touch_hold && !pair_opened && held_since &&
+        now - held_since > 3000000) {
+      pair_opened = true;
+      Enqueue(0xf3, {});
+      StopRecording();
+    }
     if (now >= next_report || report_dirty.exchange(false)) {
       Report();
       next_report = now + 1000000;
@@ -660,6 +809,7 @@ extern "C" void app_main() {
       screen.Rect(100, 300, 280, 90, held ? 0x03e0 : 0x19ad);
       screen.Text(132, 335, "HOLD TO TALK", 0xffff, 3);
       screen.Text(90, 410, "WAKE: NI HAO XIAO ZHI", 0x8410, 1);
+      screen.Text(105, 440, device_id.c_str(), 0x8410, 1);
       screen.Flush();
       next_draw = now + 200000;
     }
