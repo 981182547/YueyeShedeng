@@ -310,6 +310,13 @@ class AppState extends ChangeNotifier {
   String lastVoiceReply = '';
 
   String get serverUrl => api.baseUrl;
+  String get serverToken => api.authToken ?? '';
+  void setServerToken(String token) {
+    api.authToken = token.trim();
+    prefs.setString('auth_token', api.authToken!);
+    notifyListeners();
+  }
+
   void setServerUrl(String url) {
     api.baseUrl = url.trim();
     prefs.setString('server_url', api.baseUrl);

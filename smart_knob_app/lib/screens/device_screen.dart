@@ -18,11 +18,13 @@ class DeviceScreen extends StatefulWidget {
 
 class _DeviceScreenState extends State<DeviceScreen> {
   late final TextEditingController _serverCtrl;
+  late final TextEditingController _tokenCtrl;
 
   @override
   void initState() {
     super.initState();
     _serverCtrl = TextEditingController(text: widget.state.serverUrl);
+    _tokenCtrl = TextEditingController(text: widget.state.serverToken);
   }
 
   @override
@@ -36,6 +38,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
   @override
   void dispose() {
     _serverCtrl.dispose();
+    _tokenCtrl.dispose();
     super.dispose();
   }
 
@@ -313,8 +316,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       color: !st.isConnected
                           ? AppColors.textLo
                           : (tel.batteryPct < 20
-                              ? AppColors.accent
-                              : AppColors.online),
+                                ? AppColors.accent
+                                : AppColors.online),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -328,8 +331,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       color: !st.isConnected
                           ? AppColors.textLo
                           : (tel.lowVehicleBattery
-                              ? AppColors.amber
-                              : AppColors.cyan),
+                                ? AppColors.amber
+                                : AppColors.cyan),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -345,8 +348,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       color: !st.isConnected
                           ? AppColors.textLo
                           : (tel.frontBoardLinked
-                              ? AppColors.online
-                              : AppColors.amber),
+                                ? AppColors.online
+                                : AppColors.amber),
                     ),
                   ),
                   if (st.hasCampModule) ...[
@@ -363,8 +366,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                         color: !st.isConnected
                             ? AppColors.textLo
                             : (tel.rearBoardLinked
-                                ? AppColors.online
-                                : AppColors.amber),
+                                  ? AppColors.online
+                                  : AppColors.amber),
                       ),
                     ),
                   ],
@@ -390,8 +393,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
                           borderRadius: BorderRadius.circular(11),
                         ),
                       ),
-                      icon: const Icon(Icons.settings_input_antenna_rounded,
-                          size: 16, color: AppColors.online),
+                      icon: const Icon(
+                        Icons.settings_input_antenna_rounded,
+                        size: 16,
+                        color: AppColors.online,
+                      ),
                       label: Text(
                         s.pairFront,
                         style: const TextStyle(
@@ -421,8 +427,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
                           borderRadius: BorderRadius.circular(11),
                         ),
                       ),
-                      icon: const Icon(Icons.holiday_village_rounded,
-                          size: 16, color: AppColors.cyan),
+                      icon: const Icon(
+                        Icons.holiday_village_rounded,
+                        size: 16,
+                        color: AppColors.cyan,
+                      ),
                       label: Text(
                         s.pairRear,
                         style: const TextStyle(
@@ -521,8 +530,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
                               height: 14,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : const Icon(Icons.refresh_rounded,
-                              size: 17, color: AppColors.cyan),
+                          : const Icon(
+                              Icons.refresh_rounded,
+                              size: 17,
+                              color: AppColors.cyan,
+                            ),
                       label: Text(
                         s.scanWifi,
                         style: const TextStyle(
@@ -568,7 +580,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                         if (i > 0) const Divider(height: 1),
                         _WifiRow(
                           net: st.wifiScanResults[i],
-                          connected: wifi.state == WifiConnState.connected &&
+                          connected:
+                              wifi.state == WifiConnState.connected &&
                               wifi.ssid == st.wifiScanResults[i].ssid,
                           onTap: () => _showWifiPasswordDialog(
                             context,
@@ -664,8 +677,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       divisions: 19,
                       onChanged: sen.autoLightEnabled
                           ? (v) => st.updateSensor(
-                                sen.copyWith(dayDuty: v.round()),
-                              )
+                              sen.copyWith(dayDuty: v.round()),
+                            )
                           : null,
                     ),
                     _SliderHeader(
@@ -679,8 +692,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       divisions: 29,
                       onChanged: sen.autoLightEnabled
                           ? (v) => st.updateSensor(
-                                sen.copyWith(luxThreshold: v.round()),
-                              )
+                              sen.copyWith(luxThreshold: v.round()),
+                            )
                           : null,
                     ),
                   ],
@@ -731,18 +744,15 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 icon: Icons.system_update_rounded,
                 color: AppColors.accent,
                 title: s.otaCardTitle,
-                trailing: _Pill(
-                  text: 'v${tel.knobFw}',
-                  color: AppColors.cyan,
-                ),
+                trailing: _Pill(text: 'v${tel.knobFw}', color: AppColors.cyan),
               ),
               const SizedBox(height: 8),
               Text(
                 zh
                     ? '旋钮 v${tel.knobFw} · 前舱 v${tel.frontFw}'
-                        '${st.hasCampModule ? ' · 车尾盒 v${tel.rearFw}' : ''}'
+                          '${st.hasCampModule ? ' · 车尾盒 v${tel.rearFw}' : ''}'
                     : 'Knob v${tel.knobFw} · Front v${tel.frontFw}'
-                        '${st.hasCampModule ? ' · Rear v${tel.rearFw}' : ''}',
+                          '${st.hasCampModule ? ' · Rear v${tel.rearFw}' : ''}',
                 style: const TextStyle(color: AppColors.textLo, fontSize: 11.5),
               ),
               if (ota.phase == OtaPhase.available ||
@@ -764,11 +774,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       Text(
                         ota.phase == OtaPhase.done
                             ? (zh
-                                ? '已升级至 v${ota.latestVersion}'
-                                : 'Updated to v${ota.latestVersion}')
+                                  ? '已升级至 v${ota.latestVersion}'
+                                  : 'Updated to v${ota.latestVersion}')
                             : (zh
-                                ? '发现新版本 v${ota.latestVersion}'
-                                : 'New version v${ota.latestVersion}'),
+                                  ? '发现新版本 v${ota.latestVersion}'
+                                  : 'New version v${ota.latestVersion}'),
                         style: TextStyle(
                           color: ota.phase == OtaPhase.done
                               ? AppColors.online
@@ -819,7 +829,9 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     Text(
                       ota.phase == OtaPhase.downloading
                           ? (zh ? '正在通过 Wi-Fi 下载固件…' : 'Downloading firmware…')
-                          : (zh ? '正在写入 Flash，请勿断电…' : 'Flashing… keep power on'),
+                          : (zh
+                                ? '正在写入 Flash，请勿断电…'
+                                : 'Flashing… keep power on'),
                       style: const TextStyle(
                         color: AppColors.cyan,
                         fontSize: 11.5,
@@ -854,7 +866,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: ota.phase == OtaPhase.checking ||
+                      onPressed:
+                          ota.phase == OtaPhase.checking ||
                               ota.phase == OtaPhase.downloading ||
                               ota.phase == OtaPhase.flashing
                           ? null
@@ -888,7 +901,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: FilledButton(
-                        onPressed: ota.phase == OtaPhase.downloading ||
+                        onPressed:
+                            ota.phase == OtaPhase.downloading ||
                                 ota.phase == OtaPhase.flashing
                             ? null
                             : st.startOtaUpgrade,
@@ -927,6 +941,24 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 title: s.serverConfig,
               ),
               const SizedBox(height: 10),
+              TextField(
+                controller: _tokenCtrl,
+                obscureText: true,
+                enableSuggestions: false,
+                autocorrect: false,
+                style: const TextStyle(color: AppColors.textHi, fontSize: 12.5),
+                decoration: InputDecoration(
+                  labelText: zh ? '测试服务器访问口令' : 'Test server access token',
+                  helperText: zh ? '填写 Codespaces 中的 API_ACCESS_TOKEN，本地可留空' : 'Use API_ACCESS_TOKEN from Codespaces; optional locally',
+                  helperMaxLines: 2,
+                  filled: true,
+                  fillColor: AppColors.surfaceHi,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   Expanded(
@@ -955,6 +987,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     onPressed: () {
                       FocusScope.of(context).unfocus();
                       st.setServerUrl(_serverCtrl.text);
+                      st.setServerToken(_tokenCtrl.text);
                     },
                     style: FilledButton.styleFrom(
                       backgroundColor: AppColors.surfaceHi,
@@ -986,18 +1019,18 @@ class _DeviceScreenState extends State<DeviceScreen> {
   }
 
   String _wifiStateLabel(S s, WifiConnState st) => switch (st) {
-        WifiConnState.connected => s.wifiConnected,
-        WifiConnState.connecting => s.wifiConnecting,
-        WifiConnState.authFailed => s.wifiAuthFail,
-        WifiConnState.disconnected => s.wifiDisconnected,
-      };
+    WifiConnState.connected => s.wifiConnected,
+    WifiConnState.connecting => s.wifiConnecting,
+    WifiConnState.authFailed => s.wifiAuthFail,
+    WifiConnState.disconnected => s.wifiDisconnected,
+  };
 
   Color _wifiStateColor(WifiConnState st) => switch (st) {
-        WifiConnState.connected => AppColors.online,
-        WifiConnState.connecting => AppColors.amber,
-        WifiConnState.authFailed => AppColors.accent,
-        WifiConnState.disconnected => AppColors.offline,
-      };
+    WifiConnState.connected => AppColors.online,
+    WifiConnState.connecting => AppColors.amber,
+    WifiConnState.authFailed => AppColors.accent,
+    WifiConnState.disconnected => AppColors.offline,
+  };
 
   Future<void> _showWifiPasswordDialog(
     BuildContext context,
@@ -1187,10 +1220,7 @@ class _CardTitle extends StatelessWidget {
             ],
           ),
         ),
-        if (trailing != null) ...[
-          const SizedBox(width: 8),
-          trailing!,
-        ],
+        if (trailing != null) ...[const SizedBox(width: 8), trailing!],
       ],
     );
   }

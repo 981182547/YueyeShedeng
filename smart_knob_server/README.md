@@ -9,6 +9,16 @@
 
 ## 1. 一键本地启动
 
+### GitHub Codespaces 临时公网测试
+
+1. 用 GitHub 账号打开本仓库的 Code → Codespaces → New with options。
+2. 创建页面填写推荐密钥 `DASHSCOPE_API_KEY`（当前百炼Key）和 `API_ACCESS_TOKEN`（自选16位以上英文数字测试口令）。密钥不会写入仓库。
+3. 选最小2核环境并确认账户可用额度；配置会安装依赖并启动服务。Codespaces有账户用量限制，闲置会自动停止，不适合长期生产托管。
+4. 在编辑器 PORTS 面板把8000端口的可见性设为 Public，内部协议保留HTTP；复制它提供的 `https://…-8000.app.github.dev` 地址。
+5. App设备页填写该HTTPS地址与同一个测试访问口令后保存。`/health` 可公开访问，其余路由需要 `Authorization: Bearer <API_ACCESS_TOKEN>`。
+
+服务日志位于 `smart_knob_server/data/codespace.log`。环境停止后需在GitHub重新启动；重新创建环境可能更换地址。无需电脑持续开机或手机处于同一Wi-Fi。
+
 ```powershell
 cd smart_knob_server
 copy .env.example .env

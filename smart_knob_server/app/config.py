@@ -42,6 +42,7 @@ class Settings:
     db_path: str = os.getenv("DB_PATH", str(BASE_DIR / "data" / "smart_knob.db"))
     firmware_dir: str = os.getenv("FIRMWARE_DIR", str(BASE_DIR / "firmware"))
     admin_secret: str = os.getenv("ADMIN_SECRET", "aurora-admin-2026")
+    api_access_token: str = os.getenv("API_ACCESS_TOKEN", "").strip()
 
     llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1")
     llm_api_key: str = _llm_api_key()
