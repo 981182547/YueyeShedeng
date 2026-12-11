@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from .config import settings
 from .database import init_db
-from .routers import admin, devices, ota, voice
+from .routers import admin, devices, ota, voice, hardware_voice
 
 
 @asynccontextmanager
@@ -49,6 +49,7 @@ async def test_access_control(request, call_next):
     return await call_next(request)
 
 app.include_router(voice.router)
+app.include_router(hardware_voice.router)
 app.include_router(ota.router)
 app.include_router(admin.router)
 

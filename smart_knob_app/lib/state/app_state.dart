@@ -236,7 +236,10 @@ class AppState extends ChangeNotifier {
       : (ble?.deviceLabel ?? prefs.getString('device_name') ?? s.disconnected);
   String get boundDeviceId => demoMode
       ? 'KNOB-S3-8F2A91'
-      : (ble?.deviceId ?? savedDeviceId ?? 'UNBOUND');
+      : (prefs.getString('hardware_id_${ble?.deviceId ?? savedDeviceId}') ??
+            ble?.deviceId ??
+            savedDeviceId ??
+            'UNBOUND');
 
   void rememberDevice(String id, String name) {
     prefs.setString('device_id', id);
@@ -311,6 +314,15 @@ class AppState extends ChangeNotifier {
 
   String get serverUrl => api.baseUrl;
   String get serverToken => api.authToken ?? '';
+  Future<void> syncVoiceServer() async {
+    if (demoMode || ble == null || !isConnected) return;
+    if (serverToken.length < 16) {
+      _toast(zh ? '请先填写服务器访问口令' : 'Enter the server access token first');
+      return;
+    }
+    await ble!.send(Protocol.voiceServer(serverUrl, serverToken));
+  }
+
   void setServerToken(String token) {
     api.authToken = token.trim();
     prefs.setString('auth_token', api.authToken!);
@@ -327,6 +339,48 @@ class AppState extends ChangeNotifier {
   // ---- 设备 Notify 消息分发 ----
   void onDeviceMessage(int op, List<int> payload) {
     if (demoMode) return;
+    if (op == Protocol.opVoiceEvent) {
+      try {
+        final event = jsonDecode(utf8.decode(payload));
+        if (event is! Map<String, dynamic>) return;
+        final text = event['text'] as String? ?? '';
+        if (event['event'] == 'stt') lastVoiceTranscript = text;
+        if (event['event'] == 'reply') lastVoiceReply = text;
+        if (event['event'] == 'server_saved') {
+          _toast(zh ? '硬件已保存服务器配置' : 'Hardware saved server settings');
+        } else if (event['event'] == 'error') {
+          _toast(text);
+        }
+        notifyListeners();
+      } catch (_) {}
+      return;
+    }
+    if (op == Protocol.opTelemetry) {
+      try {
+        final raw = jsonDecode(utf8.decode(payload));
+        final did = raw is Map ? raw['did'] : null;
+        if (did is String &&
+            RegExp(r'^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$').hasMatch(did)) {
+          final key = 'hardware_id_${ble?.deviceId ?? savedDeviceId}';
+          if (prefs.getString(key) != did) {
+            prefs.setString(key, did);
+            unawaited(api.bindDevice(did, boundDeviceName).catchError((_) {}));
+            unawaited(
+              api
+                  .updateAiConfig(
+                    deviceId: did,
+                    enabled: aiEnabled,
+                    roleId: aiRoleId,
+                    toneId: aiToneId,
+                    longTermMemory: aiQuota.longTermMemory,
+                  )
+                  .catchError((_) {}),
+            );
+            unawaited(syncVoiceServer());
+          }
+        }
+      } catch (_) {}
+    }
     switch (op) {
       case Protocol.opStatus:
         final st = DeviceStatus.parse(payload);

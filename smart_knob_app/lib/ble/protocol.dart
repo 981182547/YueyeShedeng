@@ -11,7 +11,8 @@ import '../models/knob_models.dart';
 class Protocol {
   static const serviceUuid = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
   static const rxUuid = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // App -> 设备
-  static const txUuid = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // 设备 -> App Notify
+  static const txUuid =
+      '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // 设备 -> App Notify
 
   static const deviceNames = ['Aurora-Knob', 'OffRoad-Light', 'Aurora-Camp'];
   static const magic = 0xA5;
@@ -22,35 +23,42 @@ class Protocol {
 
   // ---- 基础控灯（App -> 设备，兼容 2.0） ----
   static const opText = 0x01;
-  static const opChMask = 0x11;   // [b3,b2,b1,b0]
-  static const opCh = 0x12;       // [ch, on]
-  static const opBright = 0x14;   // [duty 0~100]
-  static const opQuery = 0x15;    // []
+  static const opSetVoiceServer = 0x3a;
+  static const opVoiceEvent = 0x3b;
+  static const opChMask = 0x11; // [b3,b2,b1,b0]
+  static const opCh = 0x12; // [ch, on]
+  static const opBright = 0x14; // [duty 0~100]
+  static const opQuery = 0x15; // []
   static const opGroupSet = 0x16; // [groups, act]
-  static const opParty = 0x17;    // [on]
+  static const opParty = 0x17; // [on]
 
   // ---- 旋钮扩展指令（App -> 设备） ----
-  static const opSetSensor = 0x22;     // [autoLight, dayDuty, luxHi, luxLo, rainAmber, autoScreen, scrBright, strobeSpeed]
-  static const opWifiScan = 0x30;      // [] 触发 ESP32-S3 扫描周围 2.4G Wi-Fi
-  static const opWifiConnect = 0x32;   // UTF-8 JSON: {"ssid":"...","pwd":"..."}
-  static const opSetDial = 0x34;       // [dialId]
-  static const opOtaStart = 0x35;      // UTF-8 URL (空表示使用后台默认最新)
-  static const opCalibrateImu = 0x37;  // [] 六轴姿态仪一键水平归零
-  static const opPairFront = 0x38;     // [] 触发车内 S3 与前舱 C3 BLE 配对
-  static const opSetAiConfig = 0x39;   // UTF-8 JSON: {"enabled":true,"role":"...","tone":"...","memory":true}
+  static const opSetSensor = 0x22; // [autoLight, dayDuty, luxHi, luxLo, rainAmber, autoScreen, scrBright, strobeSpeed]
+  static const opWifiScan = 0x30; // [] 触发 ESP32-S3 扫描周围 2.4G Wi-Fi
+  static const opWifiConnect = 0x32; // UTF-8 JSON: {"ssid":"...","pwd":"..."}
+  static const opSetDial = 0x34; // [dialId]
+  static const opOtaStart = 0x35; // UTF-8 URL (空表示使用后台默认最新)
+  static const opCalibrateImu = 0x37; // [] 六轴姿态仪一键水平归零
+  static const opPairFront = 0x38; // [] 触发车内 S3 与前舱 C3 BLE 配对
+  static const opSetAiConfig = 0x39; // UTF-8 JSON: {"enabled":true,"role":"...","tone":"...","memory":true}
 
   // ---- 露营电机控制盒指令（App -> 设备，选配模块） ----
-  static const opMotorJog = 0x40;      // [ch(0=顶帐 1=侧帐 2=车尾), dir(0=停 1=展开 2=收回)] 点动心跳350ms
-  static const opMotorStopAll = 0x41;  // [] 三路电机紧急全停
-  static const opPairRear = 0x42;      // [] 触发车内 S3 与车尾 C3 电机盒 BLE 配对
+  static const opMotorJog =
+      0x40; // [ch(0=顶帐 1=侧帐 2=车尾), dir(0=停 1=展开 2=收回)] 点动心跳350ms
+  static const opMotorStopAll = 0x41; // [] 三路电机紧急全停
+  static const opPairRear = 0x42; // [] 触发车内 S3 与车尾 C3 电机盒 BLE 配对
 
   // ---- 设备主动上报（Notify） ----
-  static const opStatus = 0x20;       // [party, flash, dim, bright, ver, m3, m2, m1, m0, boards]
-  static const opTelemetry = 0x21;    // JSON：电量/充电/前舱与车尾链路/caps/电瓶mV/roll/pitch/dial/lux/night/rain
-  static const opWifiScanResp = 0x31; // UTF-8 JSON list: [{"s":"SSID","r":-52,"e":1}, ...]
-  static const opWifiState = 0x33;    // UTF-8 JSON: {"st":2,"s":"SSID","r":-50,"ip":"192.168.43.12"}
-  static const opOtaProgress = 0x36;  // [phase, progress 0~100]
-  static const opMotorStatus = 0x43;  // UTF-8 JSON: {"park":true,"busy":-1,"dir":0,"lim":0,"cur":0,"sec":0}
+  static const opStatus =
+      0x20; // [party, flash, dim, bright, ver, m3, m2, m1, m0, boards]
+  static const opTelemetry =
+      0x21; // JSON：电量/充电/前舱与车尾链路/caps/电瓶mV/roll/pitch/dial/lux/night/rain
+  static const opWifiScanResp =
+      0x31; // UTF-8 JSON list: [{"s":"SSID","r":-52,"e":1}, ...]
+  static const opWifiState =
+      0x33; // UTF-8 JSON: {"st":2,"s":"SSID","r":-50,"ip":"192.168.43.12"}
+  static const opOtaProgress = 0x36; // [phase, progress 0~100]
+  static const opMotorStatus = 0x43; // UTF-8 JSON: {"park":true,"busy":-1,"dir":0,"lim":0,"cur":0,"sec":0}
 
   static Uint8List frame(int op, List<int> payload) {
     final len = payload.length;
@@ -67,11 +75,11 @@ class Protocol {
       frame(op, utf8.encode(jsonEncode(map)));
 
   static Uint8List chMask(int mask) => frame(opChMask, [
-        (mask >> 24) & 0xFF,
-        (mask >> 16) & 0xFF,
-        (mask >> 8) & 0xFF,
-        mask & 0xFF,
-      ]);
+    (mask >> 24) & 0xFF,
+    (mask >> 16) & 0xFF,
+    (mask >> 8) & 0xFF,
+    mask & 0xFF,
+  ]);
 
   static Uint8List channel(int ch, bool on) =>
       frame(opCh, [ch & 0xFF, on ? 1 : 0]);
@@ -87,15 +95,15 @@ class Protocol {
   static Uint8List party(bool on) => frame(opParty, [on ? 1 : 0]);
 
   static Uint8List sensorConfig(SensorConfig cfg) => frame(opSetSensor, [
-        cfg.autoLightEnabled ? 1 : 0,
-        cfg.dayDuty.clamp(5, 100),
-        (cfg.luxThreshold >> 8) & 0xFF,
-        cfg.luxThreshold & 0xFF,
-        cfg.rainAmberEnabled ? 1 : 0,
-        cfg.autoScreenDim ? 1 : 0,
-        cfg.screenBrightness.clamp(10, 100),
-        cfg.strobeSpeed.clamp(0, 2),
-      ]);
+    cfg.autoLightEnabled ? 1 : 0,
+    cfg.dayDuty.clamp(5, 100),
+    (cfg.luxThreshold >> 8) & 0xFF,
+    cfg.luxThreshold & 0xFF,
+    cfg.rainAmberEnabled ? 1 : 0,
+    cfg.autoScreenDim ? 1 : 0,
+    cfg.screenBrightness.clamp(10, 100),
+    cfg.strobeSpeed.clamp(0, 2),
+  ]);
 
   static Uint8List wifiScan() => frame(opWifiScan, const []);
 
@@ -103,6 +111,8 @@ class Protocol {
       jsonFrame(opWifiConnect, {'ssid': ssid, 'pwd': password});
 
   static Uint8List setDial(int dialId) => frame(opSetDial, [dialId & 0xFF]);
+  static Uint8List voiceServer(String url, String token) =>
+      jsonFrame(opSetVoiceServer, {'url': url, 'token': token});
 
   static Uint8List otaStart([String url = '']) =>
       frame(opOtaStart, utf8.encode(url));
@@ -123,13 +133,12 @@ class Protocol {
     required String roleId,
     required String toneId,
     required bool longTermMemory,
-  }) =>
-      jsonFrame(opSetAiConfig, {
-        'enabled': enabled,
-        'role': roleId,
-        'tone': toneId,
-        'memory': longTermMemory,
-      });
+  }) => jsonFrame(opSetAiConfig, {
+    'enabled': enabled,
+    'role': roleId,
+    'tone': toneId,
+    'memory': longTermMemory,
+  });
 }
 
 class DeviceStatus {

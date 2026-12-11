@@ -1,0 +1,172 @@
+#include "ble_uart.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+extern "C" {
+#include "host/ble_hs.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+}
+
+namespace {
+// Nordic UART UUIDs, little-endian representation.
+const ble_uuid128_t service =
+    BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3,
+                     0xa3, 0xb5, 0x01, 0x00, 0x40, 0x6e);
+const ble_uuid128_t rx =
+    BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3,
+                     0xa3, 0xb5, 0x02, 0x00, 0x40, 0x6e);
+const ble_uuid128_t tx =
+    BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3,
+                     0xa3, 0xb5, 0x03, 0x00, 0x40, 0x6e);
+std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
+std::atomic<bool> subscribed{false};
+uint16_t tx_handle;
+uint8_t address_type;
+SemaphoreHandle_t send_mutex;
+std::function<void(uint8_t, std::vector<uint8_t>)> receiver;
+std::vector<uint8_t> input;
+void Advertise();
+int Gap(struct ble_gap_event *event, void *) {
+  if (event->type == BLE_GAP_EVENT_CONNECT) {
+    input.clear();
+    if (!event->connect.status)
+      connection = event->connect.conn_handle;
+    else
+      Advertise();
+  } else if (event->type == BLE_GAP_EVENT_DISCONNECT) {
+    connection = BLE_HS_CONN_HANDLE_NONE;
+    subscribed = false;
+    input.clear();
+    Advertise();
+  } else if (event->type == BLE_GAP_EVENT_SUBSCRIBE &&
+             event->subscribe.attr_handle == tx_handle) {
+    subscribed = event->subscribe.cur_notify;
+  } else if (event->type == BLE_GAP_EVENT_ADV_COMPLETE)
+    Advertise();
+  return 0;
+}
+void Advertise() {
+  ble_hs_adv_fields fields{};
+  fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+  fields.uuids128 = const_cast<ble_uuid128_t *>(&service);
+  fields.num_uuids128 = 1;
+  fields.uuids128_is_complete = 1;
+  ble_gap_adv_set_fields(&fields);
+  ble_hs_adv_fields scan{};
+  const char *name = "Aurora-Knob-OJoy";
+  scan.name = reinterpret_cast<const uint8_t *>(name);
+  scan.name_len = std::strlen(name);
+  scan.name_is_complete = 1;
+  ble_gap_adv_rsp_set_fields(&scan);
+  ble_gap_adv_params params{};
+  params.conn_mode = BLE_GAP_CONN_MODE_UND;
+  params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+  ble_gap_adv_start(address_type, nullptr, BLE_HS_FOREVER, &params, Gap,
+                    nullptr);
+}
+int Access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctx, void *) {
+  if (ctx->op != BLE_GATT_ACCESS_OP_WRITE_CHR)
+    return BLE_ATT_ERR_READ_NOT_PERMITTED;
+  const size_t size = OS_MBUF_PKTLEN(ctx->om);
+  if (size > 512 || input.size() + size > 4096) {
+    input.clear();
+    return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+  }
+  const size_t offset = input.size();
+  input.resize(offset + size);
+  if (os_mbuf_copydata(ctx->om, 0, size, input.data() + offset)) {
+    input.clear();
+    return BLE_ATT_ERR_UNLIKELY;
+  }
+  while (input.size() >= 4) {
+    if (input[0] != 0xa5) {
+      input.erase(input.begin());
+      continue;
+    }
+    const size_t length = (input[2] << 8) | input[3];
+    if (length > 2048) {
+      input.clear();
+      return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    if (input.size() < length + 4)
+      break;
+    const uint8_t op = input[1];
+    std::vector<uint8_t> payload(input.begin() + 4, input.begin() + 4 + length);
+    input.erase(input.begin(), input.begin() + 4 + length);
+    receiver(op, std::move(payload));
+  }
+  return 0;
+}
+ble_gatt_chr_def characteristics[3]{};
+ble_gatt_svc_def services[2]{};
+} // namespace
+
+void OJoyBle::Start(
+    std::function<void(uint8_t, std::vector<uint8_t>)> receive) {
+  receiver = std::move(receive);
+  send_mutex = xSemaphoreCreateMutex();
+  ESP_ERROR_CHECK(nimble_port_init());
+  ble_svc_gap_init();
+  ble_svc_gatt_init();
+  ble_svc_gap_device_name_set("Aurora-Knob-OJoy");
+  characteristics[0].uuid = &rx.u;
+  characteristics[0].access_cb = Access;
+  characteristics[0].flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP;
+  characteristics[1].uuid = &tx.u;
+  characteristics[1].flags = BLE_GATT_CHR_F_NOTIFY;
+  characteristics[1].val_handle = &tx_handle;
+  services[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
+  services[0].uuid = &service.u;
+  services[0].characteristics = characteristics;
+  ESP_ERROR_CHECK(ble_gatts_count_cfg(services));
+  ESP_ERROR_CHECK(ble_gatts_add_svcs(services));
+  ble_hs_cfg.sync_cb = [] {
+    if (ble_hs_id_infer_auto(0, &address_type) == 0)
+      Advertise();
+  };
+  nimble_port_freertos_init([](void *) {
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+  });
+}
+
+bool OJoyBle::Connected() {
+  return connection != BLE_HS_CONN_HANDLE_NONE && subscribed;
+}
+
+void OJoyBle::Send(uint8_t op, const std::vector<uint8_t> &payload) {
+  if (!Connected() || payload.size() > 2048 || !send_mutex)
+    return;
+  if (xSemaphoreTake(send_mutex, pdMS_TO_TICKS(50)) != pdTRUE)
+    return;
+  const uint16_t handle = connection.load();
+  std::vector<uint8_t> frame{0xa5, op,
+                             static_cast<uint8_t>(payload.size() >> 8),
+                             static_cast<uint8_t>(payload.size())};
+  frame.insert(frame.end(), payload.begin(), payload.end());
+  const size_t chunk = std::max(20, static_cast<int>(ble_att_mtu(handle)) - 3);
+  for (size_t i = 0; i < frame.size(); i += chunk) {
+    const size_t count = std::min(chunk, frame.size() - i);
+    bool sent = false;
+    for (int attempt = 0; attempt < 4 && Connected(); ++attempt) {
+      auto *buffer = ble_hs_mbuf_from_flat(frame.data() + i, count);
+      if (buffer && ble_gatts_notify_custom(handle, tx_handle, buffer) == 0) {
+        sent = true;
+        break;
+      }
+      vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!sent) {
+      // A truncated logical frame must not corrupt the next report.
+      ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+      break;
+    }
+  }
+  xSemaphoreGive(send_mutex);
+}

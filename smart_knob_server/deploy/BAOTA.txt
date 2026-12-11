@@ -1,0 +1,46 @@
+宝塔部署（独立 Python 3.11 虚拟环境）
+
+1. 宝塔 → 网站 → Python项目 → Python环境管理：安装 Python 3.11，创建虚拟环境 spotlight。
+   旧版面板可能需要先在软件商店安装 Python项目管理器。
+
+2. 上传部署zip到 /www/wwwroot/spotlight_api/ 并解压。
+   检查该目录直接包含 app/、requirements.txt、run_server.py、prepare_server.py、deploy/。
+   无需安装 MySQL，项目使用 data/ 下的 SQLite。
+
+3. 添加 Python项目：项目名称 spotlight，选择 spotlight 虚拟环境，项目路径选上述目录。
+   启动方式选择命令行，启动命令 python run_server.py，端口8000，运行用户www，开启开机自启。
+   首次未配置.env时启动报错是预期行为；先完成下面初始化再重启。
+   如果面板不自动安装requirements.txt，在该项目的终端运行：
+       python -m pip install -r requirements.txt
+
+4. 在“该项目”的终端（已激活 spotlight 虚拟环境）运行：
+       python prepare_server.py
+   输入已有百炼Key（不显示字符），自动生成.env和随机访问口令。
+   如果不使用终端，也可在文件管理中复制deploy/baota.env.example为根目录.env，
+   手动填写DASHSCOPE_API_KEY、随机ADMIN_SECRET和至少16位英文数字API_ACCESS_TOKEN。
+   .env必须可被运行用户www读取；data/、firmware/必须可写。
+   初始化最好在项目终端按运行用户操作；不要将.env设置为所有人可读。
+
+5. 回Python项目列表重启，再用服务器终端检查：
+       curl http://127.0.0.1:8000/health
+   预期status=ok、llm_mode=llm、requires_token=true。
+
+6. 推荐在宝塔给Python项目配置域名、外网映射和SSL证书，App填写https://你的域名。
+   Nginx反向代理到http://127.0.0.1:8000，读取超时设120秒，保留Authorization请求头。
+   不要添加指向项目源码目录的静态/PHP站点，否则可能泄露.env和数据库。
+   若临时用公网IP:8000测试，阿里云安全组和宝塔防火墙都要允许TCP8000，
+   访问口令会经HTTP传输，不适合长期使用；iPhone优先使用有效证书的HTTPS。
+   配好反向代理后可将.env中APP_HOST改为127.0.0.1并重启，只对外开放HTTPS端口。
+
+7. 手机安装带“测试服务器访问口令”输入框的新版App，在设备页保存：
+       服务器地址：https://你的域名（结尾不加/health）
+       访问口令：初始化输出的API_ACCESS_TOKEN
+   关闭演示模式，AI语音页点试听。/health不需要口令，其余接口需要Bearer口令。
+   App不保存百炼Key，只保存上述测试访问口令。
+
+8. 更新时仅替换源码；保留.env、data/、firmware/和虚拟环境。
+   SQLite备份使用SQLite在线备份工具，或停服务后复制整个data目录。
+   不要在运行中只复制.db而丢失同目录的WAL日志。
+
+CentOS 8.2已停止官方维护。如果Python安装遇到仓库/SSL错误，请保留报错，
+不要替换系统Python或关闭SSL校验。当前先用于测试，长期运行前迁移到受支持的系统。

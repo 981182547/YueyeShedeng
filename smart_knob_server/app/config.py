@@ -55,6 +55,8 @@ class Settings:
     tts_model: str = os.getenv("TTS_MODEL", "qwen-audio-3.1-tts-flash")
     tts_url: str = os.getenv("TTS_URL", "")
     tts_timeout_sec: float = float(os.getenv("TTS_TIMEOUT_SEC", "30"))
+    asr_model: str = os.getenv("ASR_MODEL", "qwen3-asr-flash")
+    voice_vad_rms: int = int(os.getenv("VOICE_VAD_RMS", "300"))
 
     @property
     def tts_api_key(self) -> str:

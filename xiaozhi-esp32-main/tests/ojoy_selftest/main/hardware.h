@@ -61,6 +61,9 @@ public:
     esp_err_t Init(i2c_master_bus_handle_t bus);
     void Run();  // Sole owner of I2S reads/writes after initialization.
     bool Request(bool record);
+    // For the independent voice firmware; it must not start Run() concurrently.
+    esp_err_t ReadPcm(int16_t* data, int samples) { return Transfer(true, data, samples); }
+    esp_err_t WritePcm(int16_t* data, int samples) { return Transfer(false, data, samples); }
     void SetVolume(int value) { volume.store(value); }
     std::atomic<AudioPhase> phase{AudioPhase::Missing};
     std::atomic<int> rms{0}, peak{0}, clipped{0}, progress{0}, volume{45}, loops{0};

@@ -949,7 +949,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 style: const TextStyle(color: AppColors.textHi, fontSize: 12.5),
                 decoration: InputDecoration(
                   labelText: zh ? '测试服务器访问口令' : 'Test server access token',
-                  helperText: zh ? '填写 Codespaces 中的 API_ACCESS_TOKEN，本地可留空' : 'Use API_ACCESS_TOKEN from Codespaces; optional locally',
+                  helperText: zh ? '填写服务器 API_ACCESS_TOKEN，保存时同步到已连接的语音板' : 'Use API_ACCESS_TOKEN; save to sync to the connected voice board',
                   helperMaxLines: 2,
                   filled: true,
                   fillColor: AppColors.surfaceHi,
@@ -988,6 +988,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       FocusScope.of(context).unfocus();
                       st.setServerUrl(_serverCtrl.text);
                       st.setServerToken(_tokenCtrl.text);
+                      st.syncVoiceServer();
                     },
                     style: FilledButton.styleFrom(
                       backgroundColor: AppColors.surfaceHi,

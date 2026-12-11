@@ -1,0 +1,192 @@
+"""SPOTLIGHT hardware voice: bounded PCM16 audio, commands with device acknowledgements."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import secrets
+from contextlib import suppress
+
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+
+from ..config import settings
+from ..database import ensure_device, get_conn
+from ..schemas import VoiceChatRequest
+from ..services.hardware_audio import download_reply, recognize, rms
+from ..services.tts import synthesize
+from .voice import voice_chat
+
+router = APIRouter(tags=["Hardware Voice"])
+logger = logging.getLogger(__name__)
+_online: set[str] = set()
+
+
+class Session:
+    def __init__(self, ws: WebSocket, device_id: str):
+        self.ws, self.device_id = ws, device_id
+        self.session_id = secrets.token_hex(12)
+        self.send_lock = asyncio.Lock()
+        self.rpc_id = 0
+        self.pending: dict[int, asyncio.Future] = {}
+        self.job: asyncio.Task | None = None
+        self.pcm = bytearray()
+        self.listening = False
+        self.manual = False
+        self.speech = False
+        self.quiet_bytes = 0
+        self.turn_id = 0
+
+    async def send(self, data):
+        async with self.send_lock:
+            await self.ws.send_json({"session_id": self.session_id, "turn": self.turn_id, **data})
+
+    async def rpc(self, name: str, arguments: dict):
+        self.rpc_id += 1
+        identity = self.rpc_id
+        future = asyncio.get_running_loop().create_future()
+        self.pending[identity] = future
+        try:
+            await self.send({"type": name, "id": identity, **arguments})
+            response = await asyncio.wait_for(future, 8)
+            if response.get("ok") is not True:
+                raise ValueError("Hardware rejected action")
+            return response.get("state", {})
+        finally:
+            self.pending.pop(identity, None)
+
+    async def alert(self, message: str):
+        await self.send({"type": "alert", "status": "语音服务", "message": message, "emotion": "neutral"})
+
+    async def turn(self, pcm: bytes):
+        try:
+            await self.send({"type": "recording_stop"})
+            text = await recognize(pcm)
+            if not text:
+                await self.send({"type": "tts", "state": "stop"})
+                return
+            await self.send({"type": "stt", "text": text})
+            snapshot = await self.rpc("get_state", {})
+            if not isinstance(snapshot, dict):
+                raise ValueError("Invalid device snapshot")
+            result = await voice_chat(VoiceChatRequest(device_id=self.device_id, text=text,
+                context={**snapshot, "has_camp_module": False}))
+            if result.actions:
+                # Wait for actual device acknowledgement before claiming the action completed.
+                await self.rpc("apply", {"actions": [a.model_dump(exclude_none=True) for a in result.actions]})
+            with get_conn() as conn:
+                device = ensure_device(conn, self.device_id)
+                tone = device["tone_id"]
+            speech = await synthesize(result.reply[:500], tone, "zh")
+            packets = await download_reply(speech.audio_url)
+            await self.send({"type": "tts", "state": "start"})
+            await self.send({"type": "tts", "state": "sentence_start", "text": result.reply})
+            for packet in packets:
+                async with self.send_lock:
+                    await self.ws.send_bytes(packet)
+                await asyncio.sleep(0.02)
+            await self.send({"type": "tts", "state": "stop"})
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.warning("Hardware voice turn failed: %s", type(error).__name__)
+            await self.send({"type": "tts", "state": "stop"})
+            await self.alert(error.detail if isinstance(error, HTTPException) else "语音处理失败，请检查服务器日志及硬件连接")
+
+    async def stop_job(self):
+        if self.job and not self.job.done():
+            self.job.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.job
+        self.job = None
+
+    async def finish_recording(self):
+        self.listening = False
+        if len(self.pcm) >= 3200 and self.speech:
+            self.job = asyncio.create_task(self.turn(bytes(self.pcm[:16000 * 2 * 15])))
+        else:
+            await self.send({"type": "tts", "state": "stop"})
+            await self.alert("没有听清，请靠近麦克风再说一次")
+        self.pcm.clear()
+
+    async def handle(self, message):
+        if message.get("bytes") is not None:
+            if not self.listening:
+                return
+            pcm = message["bytes"]
+            if len(pcm) > 4096 or len(pcm) % 2:
+                raise ValueError("Invalid PCM16 packet")
+            self.pcm.extend(pcm)
+            active = rms(pcm) >= settings.voice_vad_rms
+            self.speech = self.speech or active
+            self.quiet_bytes = 0 if active else self.quiet_bytes + len(pcm)
+            if len(self.pcm) >= 16000 * 2 * 15 or (not self.manual and self.speech and self.quiet_bytes >= 16000 * 2):
+                await self.finish_recording()
+            return
+        raw = message.get("text", "")
+        if len(raw) > 16384:
+            raise ValueError("Control message too large")
+        data = json.loads(raw)
+        kind = data.get("type")
+        if kind == "ack":
+            future = self.pending.get(data.get("id"))
+            if future and not future.done():
+                future.set_result(data)
+        elif kind == "listen" and data.get("state") == "start":
+            await self.stop_job()
+            turn = data.get("turn", 0)
+            if not isinstance(turn, int) or isinstance(turn, bool) or not 0 <= turn <= 2147483647:
+                raise ValueError("Invalid recording turn")
+            self.turn_id = turn
+            self.pcm.clear()
+            self.speech, self.quiet_bytes = False, 0
+            self.manual = data.get("mode") == "manual"
+            self.listening = True
+        elif kind == "listen" and data.get("state") == "stop":
+            if self.listening:
+                await self.finish_recording()
+        elif kind == "abort":
+            await self.stop_job()
+            self.listening = False
+            self.pcm.clear()
+            await self.send({"type": "tts", "state": "stop"})
+
+
+@router.websocket("/api/v1/hardware/voice")
+async def voice_socket(ws: WebSocket):
+    expected = settings.api_access_token
+    supplied = ws.headers.get("authorization", "")
+    device_id = ws.headers.get("device-id", "").lower()
+    if not expected or not secrets.compare_digest(supplied.encode(), ("Bearer " + expected).encode()):
+        await ws.close(code=1008)
+        return
+    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", device_id) or device_id in _online or len(_online) >= 8:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    session = None
+    _online.add(device_id)
+    try:
+        session = Session(ws, device_id)
+        hello = await asyncio.wait_for(ws.receive_json(), 10)
+        params = hello.get("audio_params", {})
+        if hello.get("type") != "hello" or hello.get("version") != 1 or params.get("format") != "pcm" or params.get("sample_rate") != 16000 or params.get("channels") != 1:
+            await ws.close(code=1003)
+            return
+        await session.send({"type": "hello", "transport": "websocket", "audio_params": {
+            "format": "pcm", "sample_rate": 16000, "channels": 1, "frame_duration": 20}})
+        while True:
+            message = await asyncio.wait_for(ws.receive(), 180)
+            if message["type"] == "websocket.disconnect":
+                break
+            await session.handle(message)
+    except (WebSocketDisconnect, asyncio.TimeoutError):
+        pass
+    except Exception as error:
+        logger.warning("Hardware voice socket failed: %s", type(error).__name__)
+        with suppress(Exception):
+            await ws.close(code=1011)
+    finally:
+        _online.discard(device_id)
+        if session:
+            await session.stop_job()
