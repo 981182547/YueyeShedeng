@@ -39,6 +39,8 @@ class AppState extends ChangeNotifier {
 
   static Future<AppState> create() async {
     final st = AppState(await SharedPreferences.getInstance());
+    await st.prefs.remove('auth_token');
+    await st.prefs.remove('server_url');
     st._loadPrefs();
     await st._loadBinding(st.boundDeviceId);
     return st;
@@ -340,9 +342,7 @@ class AppState extends ChangeNotifier {
         _credentialExpires = (data['expires_at'] as num?)?.toInt() ?? 0;
       }
     } catch (_) {
-      cloudSetupStatus = zh
-          ? '需要重新验证，请长按机身按键 3 秒'
-          : 'Hold the device button for 3 seconds to verify again';
+      cloudSetupStatus = zh ? '需要重新验证，请长按配对键 3 秒（OJoy 为 BOOT）' : 'Hold the pairing button (BOOT on OJoy) for 3 seconds to verify again';
     }
   }
 
@@ -471,9 +471,7 @@ class AppState extends ChangeNotifier {
         }
         if (event['event'] == 'pairing_required') {
           _toast(
-            zh
-                ? '请长按机身按键 3 秒，允许此手机绑定'
-                : 'Hold the device button for 3 seconds to allow binding',
+            zh ? '请长按配对键 3 秒（OJoy 为 BOOT），允许此手机绑定' : 'Hold the pairing button (BOOT on OJoy) for 3 seconds to allow binding',
           );
         } else if (event['event'] == 'error') {
           _toast(text);

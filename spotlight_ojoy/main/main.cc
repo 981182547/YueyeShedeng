@@ -759,25 +759,23 @@ extern "C" void app_main() {
       last_button = button;
       last_change = now;
     }
-    bool down = touch_hold ||
-                (button != idle_button && now - last_change > 40000) ||
-                !gpio_get_level(ojoy::kBoot);
+    bool down =
+        touch_hold || (button != idle_button && now - last_change > 40000);
     if (down && !held)
       StartRecording(true);
     if (!down && held)
       StopRecording();
     held = down;
-    if (down && !held_since)
+    const bool pair_down = !gpio_get_level(ojoy::kBoot);
+    if (pair_down && !held_since)
       held_since = now;
-    if (!down) {
+    if (!pair_down) {
       held_since = 0;
       pair_opened = false;
     }
-    if (down && !touch_hold && !pair_opened && held_since &&
-        now - held_since > 3000000) {
+    if (pair_down && !pair_opened && held_since && now - held_since > 3000000) {
       pair_opened = true;
       Enqueue(0xf3, {});
-      StopRecording();
     }
     if (now >= next_report || report_dirty.exchange(false)) {
       Report();
@@ -809,6 +807,7 @@ extern "C" void app_main() {
       screen.Rect(100, 300, 280, 90, held ? 0x03e0 : 0x19ad);
       screen.Text(132, 335, "HOLD TO TALK", 0xffff, 3);
       screen.Text(90, 410, "WAKE: NI HAO XIAO ZHI", 0x8410, 1);
+      screen.Text(105, 426, "BOOT 3S: ALLOW NEW PHONE", 0x8410, 1);
       screen.Text(105, 440, device_id.c_str(), 0x8410, 1);
       screen.Flush();
       next_draw = now + 200000;

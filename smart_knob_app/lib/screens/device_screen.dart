@@ -926,8 +926,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
               const SizedBox(height: 6),
               Text(
                 zh
-                    ? '连接设备并配置 Wi-Fi 后自动完成，默认角色和音色可直接使用。更换手机时，长按机身按键 3 秒允许重新绑定。'
-                    : 'Connect your device and set up Wi-Fi. Activation is automatic. Hold the device button for 3 seconds to bind a new phone.',
+                    ? '连接设备并配置 Wi-Fi 后自动完成，默认角色和音色可直接使用。更换手机时，长按配对键 3 秒（OJoy 为 BOOT）允许重新绑定。'
+                    : 'Connect your device and set up Wi-Fi. Activation is automatic. Hold the pairing button (BOOT on OJoy) for 3 seconds to bind a new phone.',
                 style: const TextStyle(color: AppColors.textLo, fontSize: 12),
               ),
             ],
