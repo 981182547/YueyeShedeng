@@ -1,3 +1,4 @@
+#include "attitude.h"
 #include "ble_uart.h"
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -25,7 +26,8 @@
 #include <vector>
 
 namespace {
-static_assert(CONFIG_FREERTOS_NUMBER_OF_CORES == 2, "OJoy requires both CPU cores");
+static_assert(CONFIG_FREERTOS_NUMBER_OF_CORES == 2,
+              "OJoy requires both CPU cores");
 static_assert(CONFIG_ESP_MAIN_TASK_AFFINITY == 1, "OJoy UI must run on core 1");
 constexpr char TAG[] = "SPOTLIGHT";
 constexpr int kSamples = 480;
@@ -36,7 +38,22 @@ std::atomic<bool> reconnect{true}, report_dirty{true};
 spotlight::TalkRequest talk;
 std::atomic<int> requested_dial{0}, displayed_dial{-1}, display_light{80};
 std::atomic<int> selected_mode{1}, battery{-1};
-std::atomic<float> roll{0}, pitch{0};
+struct Instrument {
+  spotlight::Pose pose;
+  spotlight::LevelStatus status = spotlight::LevelStatus::Ready;
+  uint32_t request = 0;
+};
+Instrument instrument;
+std::mutex instrument_mutex;
+std::atomic<int> applied_screen{-1}, applied_volume{-1};
+std::atomic<bool> instrument_dirty{true};
+std::atomic<uint32_t> level_request{0};
+constexpr uint32_t kLocalLevel = 0xffffffffu;
+void RequestLevel(uint32_t id) {
+  uint32_t empty = 0;
+  if (level_request.compare_exchange_strong(empty, id))
+    instrument_dirty = true;
+}
 std::atomic<bool> settings_dirty{false};
 std::atomic<int> level{0};
 std::atomic<int> wifi_state{0};
@@ -207,6 +224,7 @@ bool Apply(cJSON *array) {
     return false;
   std::lock_guard<std::mutex> guard(state_mutex);
   auto next = lights;
+  int mode = 0;
   cJSON *action = nullptr;
   cJSON_ArrayForEach(action, array) {
     const std::string kind = String(action, "type");
@@ -216,6 +234,8 @@ bool Apply(cJSON *array) {
       if (groups < 0 || groups > 255 || act < 0 || act > 5)
         return false;
       next.Group(groups, act);
+      if (act >= 1 && act <= 4)
+        mode = act;
     } else if (kind == "brightness") {
       int duty = Number(action, "duty", -1);
       if (duty < 0 || duty > 100)
@@ -229,6 +249,10 @@ bool Apply(cJSON *array) {
       return false; // Never execute motor/unknown actions by voice.
   }
   lights = next;
+  if (mode) {
+    selected_mode = mode;
+    settings_dirty = true;
+  }
   report_dirty = true;
   return true;
 }
@@ -584,6 +608,21 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
       ending = true;
     }
     Event("ai_saved");
+  } else if (op == 0x37 && (data.empty() || data.size() == 4)) {
+    uint32_t id = 0;
+    for (auto byte : data)
+      id = (id << 8) | byte;
+    RequestLevel(id ? id : kLocalLevel);
+  } else if (op == 0x22 && data.size() == 8 && !data[5] && data[6] >= 5 &&
+             data[6] <= 100) {
+    display_light = data[6];
+    settings_dirty = true;
+  } else if (op == 0x23 && data.size() == 2 && data[1] <= 100) {
+    if (data[0] == 1 && data[1] >= 5)
+      display_light = data[1];
+    else if (data[0] == 2)
+      audio.SetVolume(data[1]);
+    settings_dirty = true;
   } else if (op == 0x34 && data.size() == 1 && data[0] < 6) {
     requested_dial = data[0];
     settings_dirty = true;
@@ -601,6 +640,7 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
                      (uint32_t(data[2]) << 8) | data[3]) &
                     0x77777777;
       lights.flash = lights.dim = 0;
+      lights.party = false;
     } else if (op == 0x12 && data.size() == 2 && data[0] < 32 &&
                data[0] % 4 < 3) {
       const auto bit = uint32_t(1) << data[0];
@@ -608,13 +648,18 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
         lights.mask |= bit;
       else
         lights.mask &= ~bit;
+      lights.party = false;
       lights.flash &= ~(1 << (data[0] / 4));
       lights.dim &= ~(1 << (data[0] / 4));
     } else if (op == 0x14 && data.size() == 1 && data[0] <= 100)
       lights.brightness = data[0];
-    else if (op == 0x16 && data.size() == 2)
+    else if (op == 0x16 && data.size() == 2) {
       lights.Group(data[0], data[1]);
-    else if (op == 0x17 && data.size() == 1)
+      if (data[1] >= 1 && data[1] <= 4) {
+        selected_mode = data[1];
+        settings_dirty = true;
+      }
+    } else if (op == 0x17 && data.size() == 1)
       lights.party = data[0] != 0;
     else if (op >= 0x40 &&
              op <= 0x43) { /* No motor output on this test board. */
@@ -828,10 +873,14 @@ void CaptureTask(void *) {
 }
 void PlaybackTask(void *) {
   Pcm pcm{};
-  int applied_volume = -1;
+
   while (true) {
-    if (applied_volume != audio.volume.load() && audio.ApplyVolume() == ESP_OK)
-      applied_volume = audio.volume.load();
+    const int target = audio.volume.load();
+    if (applied_volume != target && audio.ApplyVolume() == ESP_OK &&
+        target == audio.volume.load()) {
+      applied_volume = target;
+      instrument_dirty = true;
+    }
     if (xQueueReceive(playback, &pcm, pdMS_TO_TICKS(30)) == pdTRUE &&
         phase == Speaking) {
       gpio_set_level(ojoy::kAmp, 1);
@@ -849,6 +898,85 @@ void PlaybackTask(void *) {
     }
   }
 }
+Instrument ReadInstrument() {
+  std::lock_guard<std::mutex> guard(instrument_mutex);
+  return instrument;
+}
+bool SaveReference(spotlight::Gravity v) {
+  nvs_handle_t nvs;
+  if (nvs_open("spotlight", NVS_READWRITE, &nvs) != ESP_OK)
+    return false;
+  const bool ok = nvs_set_blob(nvs, "imu_zero_v1", &v, sizeof(v)) == ESP_OK &&
+                  nvs_commit(nvs) == ESP_OK;
+  nvs_close(nvs);
+  return ok;
+}
+void InstrumentTask(void *) {
+  spotlight::Attitude filter;
+  nvs_handle_t nvs;
+  if (nvs_open("spotlight", NVS_READONLY, &nvs) == ESP_OK) {
+    spotlight::Gravity zero;
+    size_t size = sizeof(zero);
+    if (nvs_get_blob(nvs, "imu_zero_v1", &zero, &size) == ESP_OK &&
+        size == sizeof(zero))
+      filter.Restore(zero);
+    nvs_close(nvs);
+  }
+  Instrument next;
+  while (true) {
+    const uint32_t id = level_request.load();
+    if (id && filter.status != spotlight::LevelStatus::Sampling) {
+      next.request = id;
+      filter.Begin();
+    }
+    uint8_t data[12]{};
+    if (devices.imu_ok() &&
+        devices.Read(devices.imu_address(), 0x35, data, 12)) {
+      const auto vector = [&](int i, float scale) {
+        return spotlight::Gravity{ojoy::SignedLe16(data + i) / scale,
+                                  ojoy::SignedLe16(data + i + 2) / scale,
+                                  ojoy::SignedLe16(data + i + 4) / scale};
+      };
+      next.pose =
+          filter.Sample(vector(0, 4096.f), vector(6, 64.f), SaveReference);
+    } else {
+      filter.Missing();
+      next.pose = {};
+    }
+    const bool changed = next.status != filter.status;
+    next.status = filter.status;
+    {
+      std::lock_guard<std::mutex> guard(instrument_mutex);
+      instrument = next;
+    }
+    if (id && next.status != spotlight::LevelStatus::Sampling) {
+      ESP_LOGI(TAG, "Level %s", spotlight::LevelName(next.status));
+      level_request = 0;
+    }
+    if (changed)
+      instrument_dirty = true;
+    vTaskDelay(pdMS_TO_TICKS(25));
+  }
+}
+// Pose changes more frequently than Wi-Fi, authentication and lighting.
+void ReportInstrument() {
+  if (!OJoyBle::Connected())
+    return;
+  auto value = ReadInstrument();
+  auto *out = cJSON_CreateObject();
+  cJSON_AddBoolToObject(out, "imu", value.pose.valid);
+  if (value.pose.valid) {
+    cJSON_AddNumberToObject(out, "roll", value.pose.roll);
+    cJSON_AddNumberToObject(out, "pitch", value.pose.pitch);
+  }
+  cJSON_AddNumberToObject(out, "req", value.request);
+  cJSON_AddStringToObject(out, "level", spotlight::LevelName(value.status));
+  if (applied_screen >= 5)
+    cJSON_AddNumberToObject(out, "scr", applied_screen);
+  if (applied_volume >= 0)
+    cJSON_AddNumberToObject(out, "vol", applied_volume);
+  BleJson(0x24, out);
+}
 void Report() {
   spotlight::LightState snapshot;
   {
@@ -861,13 +989,15 @@ void Report() {
                        uint8_t(snapshot.mask >> 8), uint8_t(snapshot.mask), 3});
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.4.2");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.0");
   if (displayed_dial >= 0)
     cJSON_AddNumberToObject(telemetry, "dial", displayed_dial);
   cJSON_AddBoolToObject(telemetry, "flk", false);
   cJSON_AddNumberToObject(telemetry, "caps", 1);
   cJSON_AddBoolToObject(telemetry, "test", true);
-  cJSON_AddBoolToObject(telemetry, "voice_online", ws_up);
+  cJSON_AddNumberToObject(telemetry, "mode", selected_mode);
+  cJSON_AddNumberToObject(telemetry, "instrument", 1);
+  cJSON_AddBoolToObject(telemetry, "voice_online", ws_up && ai_enabled);
   cJSON_AddNumberToObject(telemetry, "auth_version", 1);
   cJSON_AddBoolToObject(telemetry, "activated", activated);
   cJSON_AddBoolToObject(telemetry, "local_authorized", local_authorized);
@@ -884,25 +1014,21 @@ void Report() {
     cJSON_AddStringToObject(telemetry, "ble_nonce", ble_nonce.c_str());
     cJSON_AddBoolToObject(telemetry, "bound", !owner_id.empty());
   }
-  uint8_t motion[12]{};
-  if (devices.imu_ok() &&
-      devices.Read(devices.imu_address(), 0x35, motion, 12)) {
-    const double x = ojoy::SignedLe16(motion), y = ojoy::SignedLe16(motion + 2),
-                 z = ojoy::SignedLe16(motion + 4);
-    cJSON_AddNumberToObject(telemetry, "roll", std::atan2(y, z) * 57.2957795);
-    roll = std::atan2(y, z) * 57.2957795;
-    pitch = std::atan2(-x, std::sqrt(y * y + z * z)) * 57.2957795;
-    cJSON_AddNumberToObject(telemetry, "pitch",
-                            std::atan2(-x, std::sqrt(y * y + z * z)) *
-                                57.2957795);
+  const auto pose = ReadInstrument().pose;
+  cJSON_AddBoolToObject(telemetry, "imu", pose.valid);
+  if (pose.valid) {
+    cJSON_AddNumberToObject(telemetry, "roll", pose.roll);
+    cJSON_AddNumberToObject(telemetry, "pitch", pose.pitch);
   }
   uint8_t soc[2]{};
   if (devices.Read(ojoy::kGaugeAddress, 0x2c, soc, 2) && soc[1] == 0 &&
       soc[0] <= 100) {
     battery = soc[0];
     cJSON_AddNumberToObject(telemetry, "bat", soc[0]);
-  } else
+  } else {
     battery = -1;
+    cJSON_AddNullToObject(telemetry, "bat");
+  }
   BleJson(0x21, telemetry);
   auto *wifi = cJSON_CreateObject();
   cJSON_AddNumberToObject(wifi, "st", wifi_state);
@@ -913,9 +1039,13 @@ void Report() {
   BleJson(0x33, wifi);
 }
 void ReportTask(void *) {
-  int elapsed = 0;
+  int elapsed = 0, pose_ticks = 0;
   while (true) {
-    if (++elapsed >= 20 || report_dirty.exchange(false)) {
+    if (instrument_dirty.exchange(false) || ++pose_ticks >= 4) {
+      ReportInstrument();
+      pose_ticks = 0;
+    }
+    if (report_dirty.exchange(false) || ++elapsed >= 20) {
       Report();
       elapsed = 0;
     }
@@ -937,6 +1067,8 @@ void TouchAction(spotlight::UiAction action, int value) {
     settings_dirty = true;
   } else if (action == A::AllowPairing)
     Enqueue(0xf3, {});
+  else if (action == A::Calibrate)
+    RequestLevel(kLocalLevel);
   else if (action == A::Volume) {
     audio.SetVolume(std::clamp(value, 0, 100));
     settings_dirty = true;
@@ -953,7 +1085,8 @@ void TouchAction(spotlight::UiAction action, int value) {
       for (int i = 0; i < 8; ++i)
         if ((lights.mask >> (i * 4)) & 7)
           on |= 1 << i;
-      lights.Group(on, value);
+      if (on)
+        lights.Group(on, value);
       settings_dirty = true;
     } else if (action == A::GroupToggle && value >= 0 && value < 8) {
       lights.Group(1 << value, ((lights.mask >> (value * 4)) & 7)
@@ -967,6 +1100,13 @@ void TouchAction(spotlight::UiAction action, int value) {
 
 extern "C" void app_main() {
   ESP_ERROR_CHECK(nvs_flash_init());
+  auto *saved_ai = cJSON_Parse(Load("ai_config").c_str());
+  if (saved_ai) {
+    auto *enabled = cJSON_GetObjectItem(saved_ai, "enabled");
+    if (cJSON_IsBool(enabled))
+      ai_enabled = cJSON_IsTrue(enabled);
+    cJSON_Delete(saved_ai);
+  }
   ssid = Load("ssid");
   password = Load("password");
   server = identity::kServer;
@@ -1020,14 +1160,17 @@ extern "C" void app_main() {
   task(NetworkTask, "network", 10240, 3);
   task(CaptureTask, "capture", 8192, 5);
   task(PlaybackTask, "playback", 4096, 5);
+  task(InstrumentTask, "attitude", 6144, 3);
   task(ReportTask, "telemetry", 6144, 3);
   ESP_ERROR_CHECK(spotlight::InitUiPort(screen, devices, StopRecording)
                       ? ESP_OK
                       : ESP_ERR_NO_MEM);
   spotlight::ProductUi ui;
   ui.Init(TouchAction);
-  int last_backlight = -1;
+
   int64_t settings_due = 0, dial_retry = 0;
+  ESP_LOGI(TAG, "OJoy 0.5.0 imu=%d display=%d volume=%d", devices.imu_ok(),
+           display_light.load(), audio.volume.load());
   ESP_LOGI(TAG, "Touch UI ready for %s; no physical lamp or motor outputs",
            device_id.c_str());
   ESP_LOGI(TAG, "UI core=%d; touch/audio/network tasks pinned to core 0",
@@ -1041,20 +1184,26 @@ extern "C" void app_main() {
     view.dial = requested_dial;
     view.volume = audio.volume;
     view.backlight = display_light;
-    view.roll = roll;
-    view.pitch = pitch;
+    const auto meter = ReadInstrument();
+    view.pose_valid = meter.pose.valid;
+    view.roll = meter.pose.roll;
+    view.pitch = meter.pose.pitch;
+    view.level_status = meter.status;
+
     view.color = selected_mode;
     view.wifi = wifi_up;
     view.ble = OJoyBle::Connected();
     view.activated = activated;
     view.factory_ready = factory_ready;
-    view.voice = ws_up && phase != Offline;
+    view.voice = ws_up && phase != Offline && ai_enabled;
     view.pairing = now < pairing_until;
     {
       std::lock_guard<std::mutex> guard(state_mutex);
       view.mask = lights.mask;
       view.brightness = lights.brightness;
       view.flash = lights.flash;
+      view.dim = lights.dim;
+      view.party = lights.party;
     }
     {
       std::lock_guard<std::mutex> guard(ui_mutex);
@@ -1079,9 +1228,11 @@ extern "C" void app_main() {
         dial_retry = now + 2000000;
       }
     }
-    if (last_backlight != display_light.load()) {
-      if (screen.Brightness(display_light * 255 / 100) == ESP_OK)
-        last_backlight = display_light;
+    const int target = display_light.load();
+    if (applied_screen != target &&
+        screen.Brightness(target * 255 / 100) == ESP_OK) {
+      applied_screen = target;
+      instrument_dirty = true;
     }
     if (settings_dirty.exchange(false))
       settings_due = now + 1000000;

@@ -1,18 +1,32 @@
 #pragma once
+#include "attitude.h"
 #include "lvgl.h"
 #include <cstdint>
 #include <functional>
 #include <string>
 
 namespace spotlight {
-enum class UiPage { Home, Voice, Lights, Settings, Pairing };
-enum class UiAction { VoiceStart, VoiceStop, CancelVoice, GroupToggle, Mode, Brightness,
-                      Dial, Volume, Backlight, AllowPairing, Home };
+enum class UiPage { Home, Voice, Lights, Modes, Settings, Pairing, Level };
+enum class UiAction {
+  VoiceStart,
+  VoiceStop,
+  CancelVoice,
+  GroupToggle,
+  Mode,
+  Brightness,
+  Dial,
+  Volume,
+  Backlight,
+  AllowPairing,
+  Calibrate
+};
 struct UiState {
   int phase = 0, mic = 0, battery = -1, dial = 0;
   int brightness = 100, volume = 45, backlight = 80, color = 1;
   uint32_t mask = 0;
-  uint8_t flash = 0;
+  uint8_t flash = 0, dim = 0;
+  bool party = false, pose_valid = false;
+  LevelStatus level_status = LevelStatus::Ready;
   bool wifi = false, ble = false, activated = false, voice = false;
   bool factory_ready = false, bound = false, pairing = false;
   float roll = 0, pitch = 0;
@@ -22,40 +36,47 @@ struct UiState {
 };
 class ProductUi {
 public:
-  void Init(std::function<void(UiAction,int)> action);
+  void Init(std::function<void(UiAction, int)> action);
   void Update(const UiState &state);
   void Open(UiPage page);
   UiPage page() const { return page_; }
   int built_dial() const { return built_dial_; }
   UiPage built_page() const { return built_page_; }
   uint32_t render_generation() const { return render_generation_; }
+
 private:
   void Build();
   void BuildHome();
   void BuildVoice();
   void BuildLights();
+  void BuildModes();
+  void BuildLevel();
   void BuildSettings();
   void BuildPairing();
-  void Status();
-  void Navigation();
+  friend struct DialTemplate;
+  void Return(UiPage page, const char *label);
+  bool auxiliary_ = false;
+  lv_obj_t *modes_label_ = nullptr, *level_hint_ = nullptr;
+
   void Paint();
   lv_obj_t *Button(lv_obj_t *parent, int x, int y, int w, int h,
                    const char *text, uint32_t fill, std::function<void()> tap);
   lv_obj_t *Slider(int y, const char *text, int value, UiAction action);
-  void Send(UiAction action, int value=0);
+  void Send(UiAction action, int value = 0);
   void StopVoice();
   void ShowConversation();
   void PaintConversation();
   UiPage page_ = UiPage::Home;
   UiState state_;
-  std::function<void(UiAction,int)> action_;
+  std::function<void(UiAction, int)> action_;
   lv_obj_t *root_ = nullptr, *status_ = nullptr, *main_value_ = nullptr;
-  lv_obj_t *secondary_ = nullptr, *voice_status_ = nullptr, *transcript_ = nullptr;
+  lv_obj_t *secondary_ = nullptr, *voice_status_ = nullptr,
+           *transcript_ = nullptr;
   lv_obj_t *reply_ = nullptr, *mic_label_ = nullptr, *mic_button_ = nullptr;
   lv_obj_t *meter_ = nullptr, *group_buttons_[8]{}, *group_labels_[8]{};
   lv_obj_t *slider_values_[3]{};
   lv_obj_t *slider_objects_[3]{}, *mode_buttons_[4]{};
-  lv_obj_t *track_segments_[23]{}, *voice_ring_ = nullptr;
+  lv_obj_t *track_segments_[23]{};
   lv_obj_t *horizon_line_ = nullptr;
   lv_point_precise_t horizon_points_[2]{};
   bool horizon_valid_ = false;

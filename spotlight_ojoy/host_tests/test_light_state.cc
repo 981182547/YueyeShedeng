@@ -12,7 +12,7 @@ int main() {
   state.Group(8, 2);
   assert(state.flash == 0 && state.mask == 0x2004);
   state.Group(0x80, 5);
-  assert(state.dim == 0x80 && state.mask == 0x10002004);
+  assert(state.dim == 0x80 && state.mask == 0x30002004);
   state.Group(255, 0);
   assert(state.mask == 0 && state.flash == 0 && state.dim == 0);
   state.Group(255, 1);

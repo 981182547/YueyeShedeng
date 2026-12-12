@@ -22,6 +22,8 @@ jobs:
           pip install -r smart_knob_server/requirements.txt
           g++ -std=c++17 -Wall -Wextra -Werror spotlight_ojoy/host_tests/test_light_state.cc -o /tmp/light-tests
           /tmp/light-tests
+          g++ -std=c++17 -Wall -Wextra -Werror spotlight_ojoy/host_tests/test_attitude.cc -o /tmp/attitude-tests
+          /tmp/attitude-tests
           g++ -std=c++17 -Wall -Wextra -Werror spotlight_ojoy/host_tests/test_talk_request.cc -o /tmp/talk-tests
           /tmp/talk-tests
           g++ -std=c++17 -O2 -Wall -Wextra -Werror spotlight_ojoy/host_tests/test_display_transfer.cc -o /tmp/display-tests

@@ -16,7 +16,7 @@ struct LightState {
       flash &= ~(1 << g);
       dim &= ~(1 << g);
       if (act)
-        mask |= uint32_t(act == 2 ? 2 : (act == 3 ? 4 : 1)) << (g * 4);
+        mask |= uint32_t(act == 2 ? 2 : (act == 3 ? 4 : act == 5 ? 3 : 1)) << (g * 4);
       if (act == 4)
         flash |= 1 << g;
       if (act == 5)

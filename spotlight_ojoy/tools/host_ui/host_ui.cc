@@ -19,6 +19,16 @@ using spotlight::UiAction;
 using spotlight::UiPage;
 using spotlight::UiState;
 LV_FONT_DECLARE(sp_cn_20);
+// Export the actual static LVGL layers for the mobile dial gallery.
+namespace spotlight {
+struct DialTemplate {
+  static void HideLiveLayers(ProductUi &ui) {
+    for(auto *o:{ui.main_value_,ui.status_,ui.secondary_,ui.horizon_line_})
+      if(o)lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN);
+    for(auto *arc:ui.track_segments_)if(arc)lv_obj_add_flag(arc,LV_OBJ_FLAG_HIDDEN);
+  }
+};
+}
 namespace {
 constexpr int side=480;
 std::array<uint16_t,spotlight::kUiBufferBytes/2> draw_buffer{};
@@ -142,7 +152,7 @@ int main(int argc,char **argv) {
   lv_indev_set_long_press_time(pointer,400);
   UiState state;state.battery=78;state.brightness=72;state.volume=45;state.backlight=80;
   state.wifi=state.ble=state.voice=state.factory_ready=state.bound=true;
-  state.phase=1;state.roll=8;state.pitch=-3.2f;state.mask=0x10000411;
+  state.pose_valid=true;state.phase=1;state.roll=8;state.pitch=-3.2f;state.mask=0x10000411;
   ProductUi ui;
   struct Action {UiAction action;int value;};std::vector<Action> actions;
   ui.Init([&](UiAction action,int value){
@@ -165,8 +175,15 @@ int main(int argc,char **argv) {
     char name[40];std::snprintf(name,sizeof(name),"home_%d.png",dial);
     gallery.push_back(Frame());Save(output/name,gallery.back());
     CheckText(lv_screen_active());
+    spotlight::DialTemplate::HideLiveLayers(ui);
+    lv_refr_now(display);
+    Save(output/("dial_"+std::to_string(dial)+".png"),Frame());
   }
   state.dial=0;Advance(ui,state);
+  state.pose_valid=false;Advance(ui,state);
+  Check(FindLabel(lv_screen_active(),"--"),"failed sensor does not report level");
+  state.pose_valid=true;state.roll=-179.9f;Advance(ui,state);CheckText(lv_screen_active());
+  state.roll=8;Advance(ui,state);
   const int idle_flushes=flushes;Advance(ui,state,200);
   Check(flushes==idle_flushes,"idle attitude screen does not redraw continuously");
   for(int i=0;i<40;++i) {
@@ -177,7 +194,7 @@ int main(int argc,char **argv) {
   const auto dynamic_frame=pixels;
   ui.Open(UiPage::Settings);Advance(ui,state);ui.Open(UiPage::Home);Advance(ui,state);
   Check(dynamic_frame==pixels,"partial pose/text updates equal a clean screen without stale pixels");
-  BufferedTap(ui,state,"进入语音助手");
+  BufferedTap(ui,state,"语音");
   Check(ui.page()==UiPage::Voice,"12ms tap survives an 80ms render delay");
   Check(ui.page()==UiPage::Voice,"home voice shortcut action");
   state.transcript="打开前杠和顶灯，亮度调到七成";
@@ -213,12 +230,25 @@ int main(int argc,char **argv) {
   ui.Open(UiPage::Lights);Advance(ui,state);
   Check(actions.size()==before_cancel+1&&actions.back().action==UiAction::CancelVoice,"leaving voice cancels without submitting");
   Pointer(ui,state,240,341,false);Check(actions.size()==before_cancel+1,"cancel never becomes stop on delayed release");
+  CheckText(lv_screen_active());gallery.push_back(Frame());Save(output/"lights.png",gallery.back());
+  for(int group=0;group<8;++group){
+    if(group==4) {
+      Tap(ui,state,"辅助灯");CheckText(lv_screen_active());Save(output/"auxiliary.png",Frame());
+    }
+    const char *labels[]={"前杠灯","A柱直射","A柱侧位","顶灯","前杠内侧","前杠外侧","右侧灯","左侧灯"};
+    auto *tile=lv_obj_get_parent(FindLabel(lv_screen_active(),labels[group]));
+    Check(lv_obj_get_width(tile)>=180&&lv_obj_get_height(tile)>=88,"large independent lamp targets");
+    Tap(ui,state,labels[group]);
+    Check(actions.back().action==UiAction::GroupToggle&&actions.back().value==group,"correct physical group");
+  }
+  Tap(ui,state,"白光 72%");
+  Check(ui.page()==UiPage::Modes,"brightness and modes accessible");
   auto *white_button=lv_obj_get_parent(FindLabel(lv_screen_active(),"白光"));
   const auto white_active=Fill(white_button);auto *lights_root=lv_screen_active();
   Tap(ui,state,"黄光");
   Check(state.color==3&&Fill(white_button)!=white_active,"mode highlight updates live");
   Check(lv_screen_active()==lights_root,"mode update does not rebuild page");
-  CheckText(lv_screen_active());gallery.push_back(Frame());Save(output/"lights.png",gallery.back());
+  CheckText(lv_screen_active());Save(output/"modes.png",Frame());
   auto *slider=Slider();Check(lv_slider_get_min_value(slider)==0,"brightness supports zero");
   auto CheckSliderRelease=[&](int index,int &value){
     auto *control=Slider(index);lv_area_t a;lv_obj_get_coords(control,&a);
@@ -232,19 +262,19 @@ int main(int argc,char **argv) {
     }
   };
   CheckSliderRelease(0,state.brightness);
-  Pointer(ui,state,235,344,true);
-  Pointer(ui,state,255,344,true); // LVGL starts dragging after its movement threshold.
+  Pointer(ui,state,235,316,true);
+  Pointer(ui,state,255,316,true); // LVGL starts dragging after its movement threshold.
   Check(lv_slider_is_dragged(slider),"real pointer holds brightness slider");
   for(int x=240;x<=325;x+=5) {
-    Pointer(ui,state,x,344,true,35);
+    Pointer(ui,state,x,316,true,35);
     Check(lv_screen_active()==lights_root&&Slider()==slider,"slider object stable while dragging");
   }
   state.dial=1;Advance(ui,state);
   Check(lv_screen_active()==lights_root,"dial change defers rebuild during slider hold");
-  Check(ui.built_dial()==0&&ui.built_page()==UiPage::Lights,"built getters retain actual screen during deferred build");
-  Pointer(ui,state,325,344,false);Advance(ui,state);
+  Check(ui.built_dial()==0&&ui.built_page()==UiPage::Modes,"built getters retain actual screen during deferred build");
+  Pointer(ui,state,325,316,false);Advance(ui,state);
   Check(lv_screen_active()!=lights_root,"deferred dial rebuild runs after release");
-  Check(ui.built_dial()==1&&ui.built_page()==UiPage::Lights,"built getters advance after actual build");
+  Check(ui.built_dial()==1&&ui.built_page()==UiPage::Modes,"built getters advance after actual build");
   ui.Open(UiPage::Home);state.brightness=10;Advance(ui,state);auto *track_root=lv_screen_active();const auto dim=Frame();
   state.brightness=90;Advance(ui,state);
   Check(Frame()!=dim&&lv_screen_active()==track_root,"track brightness ring updates without rebuild");
@@ -262,11 +292,21 @@ int main(int argc,char **argv) {
   Check(lv_slider_get_min_value(Slider(1))==5,"backlight minimum five");
   state.volume=0;Advance(ui,state);Check(lv_slider_get_value(Slider(0))==0,"mute reflects external state");
   CheckText(lv_screen_active());gallery.push_back(Frame());Save(output/"settings.png",gallery.back());
-  Tap(ui,state,"更换手机");Check(ui.page()==UiPage::Pairing,"pairing accessible from screen");
+  Tap(ui,state,"水平归零");Check(ui.page()==UiPage::Level,"settings opens level without calibrating");
+  Tap(ui,state,"设为水平");Check(actions.back().action==UiAction::Calibrate,"local calibration requested");
+  state.level_status=spotlight::LevelStatus::Sampling;Advance(ui,state);
+  const auto busy=actions.size();Tap(ui,state,"设为水平");
+  Check(actions.size()==busy,"no duplicate level operation");
+  state.level_status=spotlight::LevelStatus::Moving;Advance(ui,state);
+  Check(FindLabel(lv_screen_active(),"检测到晃动，请重试"),"rejected motion visible");
+  state.level_status=spotlight::LevelStatus::Saved;Advance(ui,state);
+  CheckText(lv_screen_active());Save(output/"level.png",Frame());
+  Tap(ui,state,"返回设置");
+  Tap(ui,state,"允许新手机");Check(ui.page()==UiPage::Pairing,"pairing accessible from screen");
   CheckText(lv_screen_active());gallery.push_back(Frame());Save(output/"pairing.png",gallery.back());
   const auto before_pairing=actions.size();Tap(ui,state,"取消");
   Check(ui.page()==UiPage::Settings&&actions.size()==before_pairing,"pairing cancel sends no allow action");
-  Tap(ui,state,"更换手机");Tap(ui,state,"允许绑定");
+  Tap(ui,state,"允许新手机");Tap(ui,state,"允许绑定");
   Check(ui.page()==UiPage::Settings&&actions.back().action==UiAction::AllowPairing,"pairing requires explicit allow");
   // Exercise actual pointer displacement, including a pause before finger-up.
   ui.Open(UiPage::Home);Advance(ui,state);state.dial=0;Advance(ui,state);
@@ -275,7 +315,7 @@ int main(int argc,char **argv) {
   Advance(ui,state,100);
   Pointer(ui,state,0,0,false);
   Check(state.dial==1,"touch swipe switches dial");
-  const int old_dial=state.dial;Tap(ui,state,"设置");Tap(ui,state,"切换表盘");
+  const int old_dial=state.dial;Tap(ui,state,"设置");Tap(ui,state,"换表盘");
   Check(ui.page()==UiPage::Home&&state.dial==(old_dial+1)%6,"all dial selection reachable from screen");
   lv_font_glyph_dsc_t glyph{};
   for(uint32_t c:{0x4e00u,0x4f60u,0x9f98u,0x3002u,0xff0cu})
