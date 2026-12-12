@@ -1,5 +1,7 @@
 #include "ble_uart.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include <algorithm>
@@ -28,6 +30,16 @@ const ble_uuid128_t tx =
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<bool> subscribed{false};
 std::atomic<bool> encrypted{false};
+std::atomic<bool> queried{false};
+std::atomic<int64_t> handshake_until{0};
+constexpr char TAG[] = "SPOTLIGHT-BLE";
+void LogLink(const char *event, int code) {
+  constexpr auto caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  ESP_LOGI(TAG, "%s code=%d free=%u largest=%u min=%u", event, code,
+           unsigned(heap_caps_get_free_size(caps)),
+           unsigned(heap_caps_get_largest_free_block(caps)),
+           unsigned(heap_caps_get_minimum_free_size(caps)));
+}
 std::atomic<uint32_t> link_epoch{0};
 uint16_t tx_handle;
 uint8_t address_type;
@@ -38,32 +50,49 @@ void Advertise();
 int Gap(struct ble_gap_event *event, void *) {
   if (event->type == BLE_GAP_EVENT_CONNECT) {
     ++link_epoch;
-    subscribed = false;
+    subscribed = encrypted = queried = false;
     input.clear();
-    encrypted = false;
+    LogLink("connect", event->connect.status);
     if (!event->connect.status) {
       connection = event->connect.conn_handle;
-      ble_gap_security_initiate(connection);
-    } else
+      handshake_until = esp_timer_get_time() + 10000000;
+      // RX requires WRITE_ENC. Let the phone finish discovery and initiate
+      // encryption on its first write, rather than racing service discovery.
+    } else {
+      connection = BLE_HS_CONN_HANDLE_NONE;
+      handshake_until = 0;
       Advertise();
+    }
     if (receiver)
       receiver(0xf2, {});
   } else if (event->type == BLE_GAP_EVENT_DISCONNECT) {
+    if (event->disconnect.conn.conn_handle != connection) return 0;
     ++link_epoch;
     connection = BLE_HS_CONN_HANDLE_NONE;
-    subscribed = false;
-    encrypted = false;
+    handshake_until = 0;
+    subscribed = encrypted = queried = false;
     input.clear();
+    LogLink("disconnect", event->disconnect.reason);
     if (receiver)
       receiver(0xf2, {});
     Advertise();
-  } else if (event->type == BLE_GAP_EVENT_ENC_CHANGE) {
+  } else if (event->type == BLE_GAP_EVENT_ENC_CHANGE &&
+             event->enc_change.conn_handle == connection) {
     ble_gap_conn_desc desc{};
-    if (!event->enc_change.status && ble_gap_conn_find(connection, &desc) == 0)
-      encrypted = desc.sec_state.encrypted;
+    encrypted = !event->enc_change.status &&
+                ble_gap_conn_find(connection, &desc) == 0 &&
+                desc.sec_state.encrypted;
+    if (!encrypted) {
+      queried = false;
+      input.clear();
+    }
+    LogLink("encryption", event->enc_change.status);
   } else if (event->type == BLE_GAP_EVENT_SUBSCRIBE &&
+             event->subscribe.conn_handle == connection &&
              event->subscribe.attr_handle == tx_handle) {
     subscribed = event->subscribe.cur_notify;
+    if (!subscribed) queried = false;
+    ESP_LOGI(TAG, "notify=%d", int(subscribed.load()));
   } else if (event->type == BLE_GAP_EVENT_ADV_COMPLETE)
     Advertise();
   return 0;
@@ -84,12 +113,14 @@ void Advertise() {
   ble_gap_adv_params params{};
   params.conn_mode = BLE_GAP_CONN_MODE_UND;
   params.disc_mode = BLE_GAP_DISC_MODE_GEN;
-  ble_gap_adv_start(address_type, nullptr, BLE_HS_FOREVER, &params, Gap,
-                    nullptr);
+  const int rc = ble_gap_adv_start(address_type, nullptr, BLE_HS_FOREVER,
+                                   &params, Gap, nullptr);
+  if (rc) LogLink("advertise failed", rc);
 }
-int Access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctx, void *) {
+int Access(uint16_t handle, uint16_t, ble_gatt_access_ctxt *ctx, void *) {
   if (ctx->op != BLE_GATT_ACCESS_OP_WRITE_CHR)
     return BLE_ATT_ERR_READ_NOT_PERMITTED;
+  if (handle != connection) return BLE_ATT_ERR_UNLIKELY;
   const size_t size = OS_MBUF_PKTLEN(ctx->om);
   if (size > 512 || input.size() + size > 4096) {
     input.clear();
@@ -121,6 +152,12 @@ int Access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctx, void *) {
     }
     std::vector<uint8_t> payload(input.begin() + 4, input.begin() + 4 + length);
     input.erase(input.begin(), input.begin() + 4 + length);
+    // Restoring a bonded phone's CCCD does not mean the app is listening.
+    // Wait for a complete query on the encrypted characteristic each session.
+    if (op == 0x15 && !length && !queried) {
+      queried = true;
+      LogLink("status query, mtu", ble_att_mtu(handle));
+    }
     receiver(op, std::move(payload));
   }
   return 0;
@@ -172,7 +209,12 @@ void OJoyBle::Start(
 }
 
 bool OJoyBle::Connected() {
-  return connection != BLE_HS_CONN_HANDLE_NONE && subscribed && encrypted;
+  return connection != BLE_HS_CONN_HANDLE_NONE && subscribed && encrypted &&
+         queried;
+}
+
+bool OJoyBle::Handshaking() {
+  return !Connected() && esp_timer_get_time() < handshake_until;
 }
 
 void OJoyBle::Send(uint8_t op, const std::vector<uint8_t> &payload) {
@@ -184,9 +226,14 @@ void OJoyBle::Send(uint8_t op, const std::vector<uint8_t> &payload) {
   if (xSemaphoreTake(send_mutex, pdMS_TO_TICKS(op == 0x24 ? 20 : 350)) != pdTRUE)
     return;
   const uint16_t handle = connection.load();
-  std::vector<uint8_t> frame{0xa5, op,
-                             static_cast<uint8_t>(payload.size() >> 8),
-                             static_cast<uint8_t>(payload.size())};
+  if (!Connected() || epoch != link_epoch) {
+    xSemaphoreGive(send_mutex);
+    return;
+  }
+  std::vector<uint8_t> frame;
+  frame.reserve(payload.size() + 4);
+  frame.insert(frame.end(), {0xa5, op, static_cast<uint8_t>(payload.size() >> 8),
+                             static_cast<uint8_t>(payload.size())});
   frame.insert(frame.end(), payload.begin(), payload.end());
   const size_t chunk =
       std::clamp(static_cast<int>(ble_att_mtu(handle)) - 3, 20, 244);
@@ -208,6 +255,7 @@ void OJoyBle::Send(uint8_t op, const std::vector<uint8_t> &payload) {
       vTaskDelay(pdMS_TO_TICKS(std::min(60, 10 * (attempt + 1))));
     }
     if (!sent) {
+      if (current()) LogLink(i ? "partial frame" : "notify failed", op);
       // If no fragment went out, the stream is intact. Only an incomplete
       // length-prefixed frame requires a fresh connection.
       if (i && current())

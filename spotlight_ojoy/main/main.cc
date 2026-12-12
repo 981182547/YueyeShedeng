@@ -9,7 +9,9 @@
 #include "esp_timer.h"
 #include "esp_websocket_client.h"
 #include "esp_wifi.h"
+#include "esp_heap_caps.h"
 #include "freertos/queue.h"
+#include "freertos/idf_additions.h"
 #include "hardware.h"
 #include "identity.h"
 #include "light_state.h"
@@ -65,6 +67,10 @@ esp_netif_t *station = nullptr;
 std::atomic<int> level{0};
 std::atomic<int> wifi_state{0};
 std::atomic<int64_t> wifi_trial_until{0};
+// Only the control task starts connections after boot. A zero deadline means
+// connected, connecting, or no network configured. Retry after a failure event.
+std::atomic<int64_t> wifi_retry_at{0};
+std::atomic<unsigned> wifi_failures{0};
 std::atomic<bool> charging{false};
 std::atomic<bool> ai_enabled{true};
 std::atomic<bool> activated{false}, factory_ready{false},
@@ -319,6 +325,20 @@ void StartRecording(bool manual) {
   talk.Press();
   phase = Listening;
 }
+void ScheduleWifiRetry() {
+  if (!wifi_configured) return;
+  const auto failures = std::min(4u, wifi_failures.fetch_add(1));
+  const int delay_s = wifi_trial_until ? 2 : std::min(30, 2 << failures);
+  wifi_retry_at = esp_timer_get_time() + delay_s * 1000000LL;
+}
+void ConnectWifi() {
+  wifi_retry_at = 0;
+  const auto rc = esp_wifi_connect();
+  if (rc != ESP_OK) {
+    ESP_LOGW(TAG, "Wi-Fi connect rejected: %s", esp_err_to_name(rc));
+    ScheduleWifiRetry();
+  }
+}
 void WifiConfig() {
   wifi_config_t cfg{};
   {
@@ -327,22 +347,35 @@ void WifiConfig() {
     std::strncpy(reinterpret_cast<char *>(cfg.sta.password), password.c_str(),
                  sizeof(cfg.sta.password) - 1);
   }
+  wifi_configured = false;
+  wifi_retry_at = 0;
+  wifi_failures = 0;
   esp_wifi_disconnect();
+  wifi_up = false;
   wifi_state = 1;
   wifi_dirty = true;
   wifi_configured = true;
-  esp_wifi_set_config(WIFI_IF_STA, &cfg);
-  esp_wifi_connect();
+  if (esp_wifi_set_config(WIFI_IF_STA, &cfg) == ESP_OK) {
+    ConnectWifi();
+  } else {
+    wifi_configured = false;
+    wifi_state = 0;
+    ESP_LOGW(TAG, "Unable to apply Wi-Fi configuration");
+  }
 }
 void Enqueue(uint8_t op, std::vector<uint8_t> data);
 void WifiEvent(void *, esp_event_base_t base, int32_t id, void *data) {
   if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     wifi_up = true;
+    wifi_retry_at = 0;
+    wifi_failures = 0;
     wifi_state = 2;
     Enqueue(0xf5, {});
     wifi_dirty = true;
     report_dirty = true;
     reconnect = true;
+  } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+    wifi_retry_at = 0; // Wait for DHCP, never restart association here.
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
     scanning = false;
     Enqueue(0xf4, {});
@@ -351,6 +384,11 @@ void WifiEvent(void *, esp_event_base_t base, int32_t id, void *data) {
     wifi_dirty = true;
     const auto reason =
         static_cast<wifi_event_sta_disconnected_t *>(data)->reason;
+    ESP_LOGW(TAG, "Wi-Fi disconnected reason=%d", int(reason));
+    // An intentional disconnect from WifiConfig can arrive after the new
+    // attempt started. It must not schedule a competing association.
+    if (reason != WIFI_REASON_ASSOC_LEAVE)
+      ScheduleWifiRetry();
     wifi_state = (reason == WIFI_REASON_AUTH_FAIL ||
                   reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
                   reason == WIFI_REASON_HANDSHAKE_TIMEOUT)
@@ -510,6 +548,13 @@ void HandleSocket(cJSON *json, uint32_t epoch) {
     NotifyEvent(event_name, event_text, turn);
 }
 void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
+  if (op == 0xf9) {
+    const auto due = wifi_retry_at.load();
+    if (due && esp_timer_get_time() >= due && wifi_configured &&
+        !wifi_up && !scanning && !OJoyBle::Handshaking())
+      ConnectWifi();
+    return;
+  }
   if (op == 0xf5) {
     // Keep the last working network through a failed credentials change.
     wifi_ap_record_t ap{};
@@ -703,6 +748,7 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
         if (ok) {
           wifi_trial_until = 0;
           wifi_configured = false;
+          wifi_retry_at = 0;
           ssid.clear();
           password.clear();
         }
@@ -847,7 +893,6 @@ void ControlTask(void *) {
   }
 }
 void NetworkTask(void *) {
-  int retry = 0;
   int failures = 0;
   int64_t next_activation = 0, offline_since = 0, last_ping = 0;
   while (true) {
@@ -855,8 +900,8 @@ void NetworkTask(void *) {
       const auto until = wifi_trial_until.load();
       if (until && esp_timer_get_time() >= until)
         Enqueue(0xf6, {});
-      else if (wifi_configured && !scanning && ++retry % 5 == 0)
-        esp_wifi_connect();
+      else if (wifi_retry_at && esp_timer_get_time() >= wifi_retry_at)
+        Enqueue(0xf9, {});
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }
@@ -1197,7 +1242,7 @@ void ReportLights() {
 void Report() {
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.2");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.3");
   if (displayed_dial >= 0)
     cJSON_AddNumberToObject(telemetry, "dial", displayed_dial);
   cJSON_AddBoolToObject(telemetry, "flk", false);
@@ -1386,7 +1431,10 @@ extern "C" void app_main() {
   ESP_ERROR_CHECK(screen.Init());
   ESP_ERROR_CHECK(audio.Init(devices.main_bus()));
   controls = xQueueCreate(24, sizeof(Control *));
-  playback = xQueueCreate(32, sizeof(Pcm));
+  // Task-to-task PCM copies only. Keep the 65,600-byte payload out of
+  // internal RAM needed by the radio controllers and DMA descriptors.
+  playback = xQueueCreateWithCaps(32, sizeof(Pcm),
+                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!controls || !playback)
     ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
   ESP_ERROR_CHECK(esp_netif_init());
@@ -1401,9 +1449,9 @@ extern "C" void app_main() {
   ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
   ESP_ERROR_CHECK(esp_wifi_start());
+  OJoyBle::Start(Enqueue);
   if (!ssid.empty())
     WifiConfig();
-  OJoyBle::Start(Enqueue);
   auto task = [](TaskFunction_t fn, const char *label, uint32_t stack,
                  UBaseType_t priority) {
     if (xTaskCreatePinnedToCore(fn, label, stack, nullptr, priority, nullptr,
@@ -1423,8 +1471,12 @@ extern "C" void app_main() {
   ui.Init(TouchAction);
 
   int64_t settings_due = 0, dial_retry = 0;
-  ESP_LOGI(TAG, "OJoy 0.5.2 imu=%d display=%d volume=%d", devices.imu_ok(),
+  ESP_LOGI(TAG, "OJoy 0.5.3 imu=%d display=%d volume=%d", devices.imu_ok(),
            display_light.load(), audio.volume.load());
+  ESP_LOGI(TAG, "Internal free=%u largest=%u, PSRAM free=%u",
+           unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+           unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+           unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
   ESP_LOGI(TAG, "Touch UI ready for %s; no physical lamp or motor outputs",
            device_id.c_str());
   ESP_LOGI(TAG, "UI core=%d; touch/audio/network tasks pinned to core 0",
