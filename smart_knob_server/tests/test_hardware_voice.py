@@ -86,6 +86,44 @@ class HardwareTests(unittest.TestCase):
                 self.assertEqual(socket.receive_json()['type'],'alert')
             recognize.assert_not_awaited()
 
+    def test_app_saves_persona_between_continuous_turns_without_reconnecting(self):
+        device_id = HEADERS["Device-Id"]
+        tone = "zh_female_radio"
+        with patch("app.main.principal", return_value=device_id), \
+             patch.object(hw.live_speech, "endpoint", return_value=""), \
+             patch.object(hw, "recognize", new=AsyncMock(return_value="打开顶灯")), \
+             patch.object(ai_agent, "_call_llm", new_callable=AsyncMock) as model, \
+             patch.object(hw, "synthesize", new=AsyncMock(return_value=SimpleNamespace(audio_url="fake"))) as tts, \
+             patch.object(hw, "download_reply", new=AsyncMock(return_value=[bytes(640)])), \
+             self.client.websocket_connect("/api/v1/hardware/voice", headers=HEADERS) as socket:
+            socket.send_json(HELLO)
+            session = socket.receive_json()["session_id"]
+            for turn, role in enumerate(("pro", "humor", "pro"), start=1):
+                saved = self.client.put(f"/api/v1/devices/{device_id}/ai-config", json={
+                    "enabled": True, "role_id": role, "tone_id": tone, "memory_enabled": True})
+                self.assertEqual(saved.status_code, 200)
+                self.assertEqual(saved.json()["role_id"], role)
+                socket.send_json({"type":"listen", "state":"start", "mode":"manual",
+                                  "continuous":True, "turn":turn})
+                for _ in range(6):
+                    socket.send_bytes(struct.pack("<320h", *([2000, -2000]*160)))
+                socket.send_json({"type":"listen", "state":"stop"})
+                self.assertEqual(receive_event(socket)["type"], "recording_stop")
+                self.assertEqual(receive_event(socket)["type"], "stt")
+                for kind in ("get_state", "apply"):
+                    req = receive_event(socket)
+                    self.assertEqual((req["session_id"], req["type"]), (session, kind))
+                    if kind == "apply":
+                        self.assertEqual(req["actions"], [{"type":"group_set", "groups":8, "act":1}])
+                    socket.send_json({"type":"ack", "id":req["id"], "ok":True, "state":{"test_board":True}})
+                reply = receive_event(socket)["text"]
+                self.assertEqual(reply, "顶灯白光。" if role == "pro" else "顶灯已设为白光，月亮多了个帮手。")
+                self.assertEqual(receive_event(socket)["state"], "start")
+                tts.assert_awaited_with(reply, tone, "zh")
+                self.assertEqual(socket.receive_bytes(), bytes(640))
+                self.assertEqual(receive_event(socket)["state"], "stop")
+            model.assert_not_awaited()
+
     def test_complete_turn_waits_for_device_ack(self):
         result=SimpleNamespace(reply='顶灯已打开',actions=[VoiceAction(type='group_set',groups=8,act=1)])
         with patch.object(hw,'recognize',new=AsyncMock(return_value='打开顶灯')), \
@@ -429,7 +467,7 @@ class FastCommandTests(unittest.IsolatedAsyncioTestCase):
              patch.object(ai_agent, '_call_llm', new=AsyncMock(side_effect=error)):
             with self.assertRaises(hw.HTTPException) as caught:
                 await ai_agent.run_voice_agent(None, {'role_id': 'pro', 'memory_enabled': False}, [],
-                    '你好', False, {}, hardware=True)
+                    '今天路上有什么好玩的', False, {}, hardware=True)
             self.assertEqual(caught.exception.status_code, 503)
             self.assertIn('计费', caught.exception.detail)
 

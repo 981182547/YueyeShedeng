@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
@@ -16,7 +16,7 @@ class UpdateModulesRequest(BaseModel):
 
 class UpdateAiConfigRequest(BaseModel):
     enabled: bool = True
-    role_id: str = "copilot"
+    role_id: Literal["copilot", "assistant", "pro", "humor"] = "copilot"
     tone_id: str = "zh_male_steady"
     memory_enabled: bool = True
 

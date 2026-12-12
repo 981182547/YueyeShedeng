@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter
 
 from ..database import ensure_device, get_conn
@@ -14,6 +16,7 @@ from ..services.memory import (
 from ..services.quota import assert_quota_available, consume_one_quota
 
 router = APIRouter(prefix="/api/v1/voice", tags=["AI Voice"])
+logger = logging.getLogger(__name__)
 
 
 @router.get("/voices")
@@ -80,6 +83,8 @@ async def _voice_chat(req: VoiceChatRequest, *, hardware: bool) -> VoiceChatResp
         if current["memory_enabled"] and row["memory_enabled"]:
             append_turn(conn, req.device_id, req.text, reply)
         updated = consume_one_quota(conn, req.device_id)
+        logger.info("Voice reply: source=%s role=%s route=%s chars=%d",
+                    "dial" if hardware else "phone", row["role_id"], mode, len(reply))
 
         return VoiceChatResponse(
             reply=reply,

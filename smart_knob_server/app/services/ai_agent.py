@@ -14,15 +14,9 @@ from ..config import settings
 from ..schemas import VoiceAction
 from .http_client import http_client
 from .light_language import NAMES, is_fast_light_command as is_fast_light_command, remember_model_question, resolve
+from .persona import chat_reply, confirmation, model_history, persona, small_talk
 
 logger = logging.getLogger(__name__)
-
-ROLE_PROMPTS: dict[str, str] = {
-    "copilot": "你是硬派越野领航员，说话干脆利落（20-45字），擅长控灯、坡度与电瓶提醒。",
-    "assistant": "你是贴心副驾管家，语气亲切自然，擅长多轮连续聊天和贴心提醒。",
-    "pro": "你是极简车控助手，每次回复尽量不超过12个字，行车零打扰。",
-    "humor": "你是幽默的越野旅途搭子，风趣简短，记住车主的用车习惯。",
-}
 
 
 def _reading(context, key, low, high):
@@ -71,16 +65,14 @@ def _build_system_prompt(
     has_camp_module: bool,
     context: dict[str, Any],
 ) -> str:
-    persona = ROLE_PROMPTS.get(role_id, ROLE_PROMPTS["copilot"])
     lines = [
-        f"{persona}",
         "你运行在车载智能语音旋钮 2.0 系统中，用户正在驾驶或露营。",
         "当前读数为" + _state_lines(context) + "。未上报或未知的状态不可猜测。白光亮度全局共享。",
         "查询、否定、条件句禁止调用控制工具。只在收到明确指令时操作。",
         "一次只答用户问的内容，不要主动播报整车读数。缺少目标只追问要操作几号灯。",
         "射灯分组（bitmask）：0=前杠灯(1), 1=A柱直射(2), 2=A柱侧位(4), 3=顶灯(8), 4=前杠内侧(16), 5=前杠外侧(32), 6=右侧灯(64), 7=左侧灯(128)；主灯=15，辅助灯=240，全部=255。",
         "灯模式 act：0=关, 1=白光, 2=日行灯, 3=暖黄氛围灯, 4=爆闪, 5=微亮。",
-        "用户要求开关灯、调亮度、开娱乐模式时，优先调用对应工具并给出简短确认回复。",
+        "用户要求开关灯、调亮度、开娱乐模式时，优先调用对应工具并准确确认目标和结果。",
     ]
     if has_camp_module:
         lines.append(
@@ -93,6 +85,11 @@ def _build_system_prompt(
 
     if memory_zh:
         lines.append(f"车主长期记忆（请在对话中自然运用）：{memory_zh}")
+    lines.extend((
+        "沿用历史对话中的事实和话题，忽略过去的角色和回复长短。说话风格以本轮人设为准。",
+        persona(role_id).prompt,
+        "涉及行车风险、异常或缺失读数时直接准确说明，别开玩笑。",
+    ))
     return "\n".join(lines)
 
 
@@ -383,32 +380,35 @@ async def run_voice_agent(
     *,
     hardware: bool = False,
 ) -> tuple[str, list[VoiceAction], str]:
+    role = device_row["role_id"]
     parsed = resolve(conn, device_row, user_text, context, hardware=hardware)
     if parsed is not None:
         reply, actions = parsed
-        return reply, actions, "local_fast" if actions else "local_status"
+        if actions:
+            return confirmation(role, actions, reply), actions, "local_fast"
+        if role == "humor" and reply.endswith("？") and "几号灯" in reply:
+            reply = "点个名吧，" + reply
+        elif role == "assistant" and reply.endswith("？"):
+            reply = "我确认一下，" + reply
+        return reply, [], "local_status"
     if re.fullmatch(
         r"(?:请问|查看|查询|现在|当前|圆屏|设备|车身|的)*(?:电量|电瓶电压|电压|侧倾|俯仰|姿态角|倾角|坡度)"
         r"(?:还剩|是|有|为|多少|几度|度|呢|啊)*[?？。]?", user_text.strip()
     ):
         reply, _ = _local_fallback_chat(conn, device_row, user_text, has_camp_module, context)
         return reply, [], "local_status"
-    if hardware and conn is not None:
-        greeting = re.sub(r"[\s，,。.!！？?]", "", user_text)
-        if greeting in {"你好", "您好", "哈喽", "嗨", "在吗", "你在吗", "听得到吗", "能听见吗"}:
-            if greeting in {"听得到吗", "能听见吗"}:
-                return "听得很清楚。", [], "local_status"
-            return {"pro": "我在。", "humor": "在呢，搭子！", "assistant": "我在，你说。"}.get(
-                device_row["role_id"], "我在，请讲。"), [], "local_status"
+    greeting = small_talk(role, user_text)
+    if greeting:
+        return greeting, [], "local_status"
     if settings.llm_enabled:
         prompt = _build_system_prompt(
-            role_id=device_row["role_id"],
+            role_id=role,
             memory_zh=device_row["memory_zh"] if device_row["memory_enabled"] else "",
             has_camp_module=has_camp_module,
             context=context,
         )
         if hardware:
-            prompt += "\n这是实时语音对话，直接回答，通常一句话，尽量在三十字内，不输出思考过程。"
+            prompt += "\n这是实时语音对话，用自然口语直接回答，不输出思考过程或排版标记。"
         # Persist the short-lived dialogue state before yielding. Holding a
         # SQLite writer during network I/O blocks unrelated fast commands.
         if conn is not None and conn.in_transaction:
@@ -416,7 +416,7 @@ async def run_voice_agent(
         try:
             reply, actions = await _call_llm(
                 system_prompt=prompt,
-                history=history if device_row["memory_enabled"] else [],
+                history=model_history(history) if device_row["memory_enabled"] else [],
                 user_text=user_text,
                 has_camp_module=has_camp_module,
                 hardware=hardware,
@@ -433,8 +433,11 @@ async def run_voice_agent(
                                  r"点亮|熄灭|只留|展开|收回|启动|停止|退出|\b(?:turn|switch|dim|set|enable|disable)\b", user_text, re.I)
             ):
                 return "灯光保持不变。请说灯组和动作。", [], "read_only"
-            if not actions:
+            if actions:
+                reply = confirmation(role, actions, reply)
+            else:
                 remember_model_question(conn, device_row, user_text, reply, context, hardware=hardware)
+                reply = chat_reply(role, user_text, reply)
             return reply, actions, "llm"
         except Exception as error:
             # 上游 LLM 异常时自动平滑降级到本地语义引擎，避免车内控灯不可用

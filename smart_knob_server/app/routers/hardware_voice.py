@@ -21,6 +21,7 @@ from ..schemas import VoiceChatRequest
 from ..services import live_speech
 from ..services.hardware_audio import AsrError, audio_decoder_available, download_reply, recognize, rms, require_audio_decoder
 from ..services.ai_agent import is_fast_light_command
+from ..services.persona import persona
 from ..services.tts import synthesize
 from ..services.identity import principal
 from .voice import hardware_voice_chat as voice_chat
@@ -29,8 +30,8 @@ router = APIRouter(tags=["Hardware Voice"])
 logger = logging.getLogger(__name__)
 _online: dict[str, 'Session'] = {}
 RPC_TIMEOUT_SEC = 8
-GOODBYE = "拜拜，有事再叫我。"
-_farewells: dict[str, list[bytes]] = {}
+GOODBYE = persona("copilot").goodbye
+_farewells: dict[tuple[str, str], list[bytes]] = {}
 # Only short deterministic light confirmations and prompts. No chat audio.
 _prompts: OrderedDict[tuple, tuple[bytes, ...]] = OrderedDict()
 
@@ -144,12 +145,14 @@ class Session:
         # the configured tone are cached. A new listen cancels playback.
         try:
             with get_conn() as conn:
-                tone = ensure_device(conn, self.device_id)["tone_id"]
+                device = ensure_device(conn, self.device_id)
+                tone = device["tone_id"]
+                role = device["role_id"] if "role_id" in device.keys() else "copilot"
             english = tone == "en_female_dora"
-            text = "Bye! I'm here if you need me." if english else GOODBYE
+            text = "Bye! I'm here if you need me." if english else persona(role).goodbye
             # Even an idle timeout before the first listen can use live TTS.
             source = self.voice_packets(text, tone, False, farewell=True)
-            cached = _farewells.get(tone)
+            cached = _farewells.get((tone, text))
             saved = []
             async with asyncio.timeout(8), aclosing(source):
                 packet = cached[0] if cached else await anext(source)
@@ -168,7 +171,7 @@ class Session:
                     else:
                         packet = await anext(source, None)
             if saved and sum(map(len, saved)) <= 128000:
-                _farewells[tone] = saved
+                _farewells[(tone, text)] = saved
             await self.send({"type": "goodbye", "turn": turn, "state": "stop"})
         except Exception as error:
             logger.warning("Goodbye skipped: %s", type(error).__name__)

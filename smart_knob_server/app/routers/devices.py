@@ -42,21 +42,23 @@ def update_ai_config(device_id: str, req: UpdateAiConfigRequest) -> QuotaRespons
     now = datetime.now().isoformat(timespec="seconds")
     with get_conn() as conn:
         ensure_device(conn, device_id)
+        # A role-only update must not reset the selected voice, or vice versa.
+        changes = req.model_dump(exclude_unset=True)
         conn.execute(
             """
             UPDATE devices
-            SET ai_enabled = ?,
-                role_id = ?,
-                tone_id = ?,
-                memory_enabled = ?,
+            SET ai_enabled = COALESCE(?, ai_enabled),
+                role_id = COALESCE(?, role_id),
+                tone_id = COALESCE(?, tone_id),
+                memory_enabled = COALESCE(?, memory_enabled),
                 updated_at = ?
             WHERE device_id = ?
             """,
             (
-                1 if req.enabled else 0,
-                req.role_id,
-                req.tone_id,
-                1 if req.memory_enabled else 0,
+                changes.get("enabled"),
+                changes.get("role_id"),
+                changes.get("tone_id"),
+                changes.get("memory_enabled"),
                 now,
                 device_id,
             ),
