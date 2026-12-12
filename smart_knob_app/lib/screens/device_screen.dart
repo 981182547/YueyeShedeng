@@ -266,7 +266,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       ),
                     ),
                     subtitle: Text(
-                      zh ? '测试板仅模拟灯光。去表盘页调平、调亮度和音量。' : 'Simulated lights. Open Dials for level, display and sound.',
+                      zh ? '灯光模拟 · 点此调平、调亮度和音量' : 'Simulated lights. Open Dials for level, display and sound.',
                       style: const TextStyle(
                         color: AppColors.textLo,
                         height: 1.5,
@@ -274,7 +274,10 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       ),
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => st.onNavigateTab?.call(1),
+                    onTap: () {
+                      st.openInstrumentPanel(true);
+                      st.onNavigateTab?.call(st.hasCampModule ? 2 : 1);
+                    },
                   ),
                 )
               else if (st.canControl && st.synced)

@@ -149,7 +149,7 @@ class S {
     'disconnected' => zh ? '连接中断，无法确认调平结果' : 'Disconnected before confirmation',
     'adjustment' => zh ? '未收到设置确认，已显示设备最新值' : 'No confirmation. Showing last device value.',
     'demo' => zh ? '模拟归零，未写入设备' : 'Simulated level only',
-    _ => zh ? '请停在水平地面，固定设备，归零时保持静止约 1 秒。' : 'Park on level ground. Mount the device and keep still for one second.',
+    _ => zh ? '请停在水平地面，固定设备，归零时保持静止约 2 秒。' : 'Park on level ground. Mount the device and keep still for two seconds.',
   };
   String get rollLabel => zh ? '侧倾' : 'ROLL';
   String get pitchLabel => zh ? '俯仰' : 'PITCH';

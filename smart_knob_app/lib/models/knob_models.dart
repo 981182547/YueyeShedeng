@@ -549,18 +549,33 @@ class AiQuota {
   final String memorySummaryZh;
   final String memorySummaryEn;
 
+  final String? roleId;
+  final String? toneId;
   const AiQuota({
-    this.planNameZh = '首年赠送 · 尊享年卡',
-    this.planNameEn = '1st Year Free · Annual Plan',
-    this.expireDate = '2027-12-08',
-    this.todayUsed = 14,
-    this.todayLimit = 100,
-    this.monthUsed = 186,
-    this.monthLimit = 2000,
+    this.roleId,
+    this.toneId,
+    this.planNameZh = '等待同步',
+    this.planNameEn = 'Waiting for sync',
+    this.expireDate = '--',
+    this.todayUsed = 0,
+    this.todayLimit = 0,
+    this.monthUsed = 0,
+    this.monthLimit = 0,
     this.longTermMemory = true,
-    this.memorySummaryZh = '偏好营地只开黄光氛围灯；夜间顶灯常用亮度 60%。',
-    this.memorySummaryEn = 'Prefers amber ambient at camp; roof lights usually 60%.',
+    this.memorySummaryZh = '',
+    this.memorySummaryEn = '',
   });
+
+  static const demo = AiQuota(
+    planNameZh: '演示套餐',
+    planNameEn: 'Demo plan',
+    todayUsed: 14,
+    todayLimit: 100,
+    monthUsed: 186,
+    monthLimit: 2000,
+    memorySummaryZh: '演示 · 夜间顶灯常用亮度 60%。',
+    memorySummaryEn: 'Demo · 60% roof lights at night.',
+  );
 
   String planName(bool zh) => zh ? planNameZh : planNameEn;
   String memorySummary(bool zh) => zh ? memorySummaryZh : memorySummaryEn;
@@ -578,6 +593,8 @@ class AiQuota {
     String? memorySummaryEn,
   }) =>
       AiQuota(
+        roleId: roleId,
+        toneId: toneId,
         planNameZh: planNameZh ?? this.planNameZh,
         planNameEn: planNameEn ?? this.planNameEn,
         expireDate: expireDate ?? this.expireDate,

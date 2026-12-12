@@ -291,7 +291,8 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   ),
                 ],
               ),
-              if (state.lastVoiceTranscript.isNotEmpty || state.voiceDisplayText.isNotEmpty) ...[
+              if (state.lastVoiceTranscript.isNotEmpty ||
+                  state.voiceDisplayText.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Container(
                   width: double.infinity,
@@ -304,13 +305,14 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (state.lastVoiceTranscript.isNotEmpty) Text(
-                        state.lastVoiceTranscript,
-                        style: const TextStyle(
-                          color: AppColors.textLo,
-                          fontSize: 12,
+                      if (state.lastVoiceTranscript.isNotEmpty)
+                        Text(
+                          state.lastVoiceTranscript,
+                          style: const TextStyle(
+                            color: AppColors.textLo,
+                            fontSize: 12,
+                          ),
                         ),
-                      ),
                       const SizedBox(height: 5),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -321,11 +323,14 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                                 : state.voiceProcessingText.isNotEmpty
                                 ? Icons.hourglass_top_rounded
                                 : state.voiceErrorText.isNotEmpty
-                                    ? Icons.error_outline_rounded
-                                    : Icons.auto_awesome,
+                                ? Icons.error_outline_rounded
+                                : Icons.auto_awesome,
                             size: 14,
-                            color: state.voiceErrorText.isNotEmpty && state.lastVoiceReply.isEmpty
-                                ? AppColors.amber : AppColors.cyan,
+                            color:
+                                state.voiceErrorText.isNotEmpty &&
+                                    state.lastVoiceReply.isEmpty
+                                ? AppColors.amber
+                                : AppColors.cyan,
                           ),
                           const SizedBox(width: 6),
                           Expanded(
@@ -334,8 +339,11 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                               maxLines: 6,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: state.voiceErrorText.isNotEmpty && state.lastVoiceReply.isEmpty
-                                    ? AppColors.amber : AppColors.textHi,
+                                color:
+                                    state.voiceErrorText.isNotEmpty &&
+                                        state.lastVoiceReply.isEmpty
+                                    ? AppColors.amber
+                                    : AppColors.textHi,
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -374,12 +382,14 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                         const SizedBox(height: 5),
                         Text(
                           state.voiceErrorText.isNotEmpty
-                              ? state.voiceErrorText : state.voiceProcessingText,
+                              ? state.voiceErrorText
+                              : state.voiceProcessingText,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: state.voiceErrorText.isNotEmpty
-                                ? AppColors.amber : AppColors.textLo,
+                                ? AppColors.amber
+                                : AppColors.textLo,
                             fontSize: 11,
                           ),
                         ),
@@ -652,13 +662,27 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                       ),
                     ),
                   ),
-                  Text(
-                    '${s.expireAt} ${q.expireDate}',
-                    style: const TextStyle(
-                      color: AppColors.textLo,
-                      fontSize: 11,
+                  if (!state.demoMode && state.canControl)
+                    IconButton(
+                      tooltip: zh ? '刷新套餐与用量' : 'Refresh plan and usage',
+                      onPressed: state.loadingQuota
+                          ? null
+                          : () => state.refreshQuota(),
+                      icon: state.loadingQuota
+                          ? const SizedBox.square(
+                              dimension: 17,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh, size: 21),
                     ),
-                  ),
+                  if (q.expireDate != '--')
+                    Text(
+                      '${s.expireAt} ${q.expireDate}',
+                      style: const TextStyle(
+                        color: AppColors.textLo,
+                        fontSize: 11,
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -1110,7 +1134,7 @@ class _QuotaBar extends StatelessWidget {
               style: const TextStyle(color: AppColors.textLo, fontSize: 12),
             ),
             Text(
-              '$used / $limit',
+              limit > 0 ? '$used / $limit' : '—',
               style: const TextStyle(
                 color: AppColors.textHi,
                 fontSize: 12,

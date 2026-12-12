@@ -17,6 +17,9 @@ class Instrument {
   int _serial = 0;
   Timer? _levelTimeout;
   int? _request;
+  bool? calibrated;
+  bool settingsOk = true;
+  int? _localOperation;
   bool supported = false;
   bool sampling = false;
   bool get busy => sampling || _request != null;
@@ -39,6 +42,9 @@ class Instrument {
     _applied.clear();
     _levelTimeout?.cancel();
     _request = null;
+    calibrated = null;
+    settingsOk = true;
+    _localOperation = null;
     supported = demo;
     sampling = false;
     result = '';
@@ -118,6 +124,8 @@ class Instrument {
       return null;
     }
     supported = true;
+    if (raw['cal'] is bool) calibrated = raw['cal'] as bool;
+    if (raw['prefs'] is bool) settingsOk = raw['prefs'] as bool;
     for (final entry in const {1: 'scr', 2: 'vol'}.entries) {
       final c = entry.key;
       final v = raw[entry.value];
@@ -140,8 +148,24 @@ class Instrument {
       if (_request == id) {
         if (status != 'sampling') _complete(status);
       } else if (_request == null && id == 0xffffffff) {
-        if (status == 'sampling' || sampling) result = status;
-        sampling = status == 'sampling';
+        final seq = raw['seq'];
+        final fresh = seq is int && seq != _localOperation;
+        if (fresh || sampling || (seq == null && status == 'sampling')) {
+          if (seq is int) _localOperation = seq;
+          result = status;
+          if (status == 'sampling') {
+            if (!sampling || fresh) {
+              _levelTimeout?.cancel();
+              _levelTimeout = Timer(const Duration(seconds: 5), () {
+                if (sampling && _request == null) _complete('timeout');
+              });
+            }
+            sampling = true;
+          } else {
+            _levelTimeout?.cancel();
+            sampling = false;
+          }
+        }
       }
     }
     return (

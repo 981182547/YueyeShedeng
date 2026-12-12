@@ -58,9 +58,6 @@ class AppState extends ChangeNotifier {
   void _loadPrefs() {
     lang = prefs.getString('lang') == 'en' ? AppLang.en : AppLang.zh;
     demoMode = prefs.getBool('demo_mode') ?? false;
-    aiEnabled = prefs.getBool('ai_enabled') ?? true;
-    aiRoleId = prefs.getString('ai_role') ?? kAiRoles.first.id;
-    aiToneId = prefs.getString('ai_tone') ?? kVoiceTones.first.id;
     autoSpeak = prefs.getBool('auto_speak') ?? true;
     savedHotspots = prefs.getStringList('saved_hotspots') ?? [];
     campModuleManual = prefs.getBool('camp_module_enabled') ?? false;
@@ -142,6 +139,48 @@ class AppState extends ChangeNotifier {
       demoMode || (isConnected && !testBoard && telemetry.frontBoardLinked);
   int defaultLightMode = GroupAct.white;
   bool _browsing = false;
+  bool instrumentPanel = false;
+  void openInstrumentPanel(bool show) {
+    instrumentPanel = show;
+    notifyListeners();
+  }
+
+  int _session = 0;
+  bool _current(int session) => !_disposed && _session == session;
+  bool _hasQuota = false;
+  bool loadingQuota = false;
+  bool _quotaAttempted = false;
+  bool _configPending = false;
+  bool _savedMemory = true;
+  String _savedRole = kAiRoles.first.id;
+  String _savedTone = kVoiceTones.first.id;
+  int _configRevision = 0;
+  Timer? _configTimer;
+  Future<void> _configWrites = Future.value();
+  Completer<bool>? _configAck;
+  int _scan = 0;
+
+  void _cancelSession() {
+    _session++;
+    _speechGeneration++;
+    if (!_disposed &&
+        (playingToneId != null || speakingReply || speechLoading)) {
+      playingToneId = null;
+      speakingReply = speechLoading = false;
+      unawaited(_audioPlayer.stop());
+    }
+    _scan++;
+    _configRevision++;
+    _configTimer?.cancel();
+    _configPending = false;
+    final ack = _configAck;
+    if (ack != null && !ack.isCompleted) ack.complete(false);
+    _configAck = null;
+    _configWrites = Future.value();
+    voiceBusy = false;
+    _hasQuota = _quotaAttempted = loadingQuota = false;
+  }
+
   late final instrument = Instrument(
     write: (bytes) => canControl
         ? ble!.send(Uint8List.fromList(bytes), reportErrors: true)
@@ -150,6 +189,11 @@ class AppState extends ChangeNotifier {
     feedback: (key) => _toast(s.levelMessage(key)),
   );
   void _resetInstrument({bool demo = false}) {
+    _cancelSession();
+    aiEnabled = true;
+    aiRoleId = _savedRole = kAiRoles.first.id;
+    aiToneId = _savedTone = kVoiceTones.first.id;
+    aiQuota = demo ? AiQuota.demo : const AiQuota();
     instrument.reset(demo: demo);
     _browsing = false;
     testBoard = false;
@@ -469,9 +513,12 @@ class AppState extends ChangeNotifier {
     if (_identityBusy || _disposed) return;
     _identityBusy = true;
     final peripheral = ble?.deviceId;
+    final session = _session;
     try {
       if (_credentialDevice != did) await _loadBinding(did);
-      if (peripheral != ble?.deviceId || !isConnected) return;
+      if (!_current(session) || peripheral != ble?.deviceId || !isConnected) {
+        return;
+      }
 
       cloudSetupStatus =
           raw['setup_message'] as String? ?? (zh ? '等待配网' : 'Set up Wi-Fi');
@@ -489,7 +536,9 @@ class AppState extends ChangeNotifier {
           Protocol.jsonFrame(0x3d, {'client_id': _clientId, 'proof': proof}),
           reportErrors: true,
         );
-        if (_disposed || peripheral != ble?.deviceId || !isConnected) return;
+        if (!_current(session) || peripheral != ble?.deviceId || !isConnected) {
+          return;
+        }
         _localNonce = nonce;
       }
       final renew = BindingPolicy.needsVerification(
@@ -508,7 +557,9 @@ class AppState extends ChangeNotifier {
           DateTime.now().difference(_lastBindAttempt).inSeconds >= 10) {
         _lastBindAttempt = DateTime.now();
         final challenge = await api.bindingChallenge(did, _clientId);
-        if (peripheral != ble?.deviceId || !isConnected) return;
+        if (!_current(session) || peripheral != ble?.deviceId || !isConnected) {
+          return;
+        }
         _bindingChallenge = {
           ...challenge,
           'client_id': _clientId,
@@ -524,11 +575,15 @@ class AppState extends ChangeNotifier {
         });
       }
       if (api.authToken != null && raw['local_authorized'] == true) {
+        if (!renew && !_quotaAttempted && !_bindingInFlight) {
+          unawaited(refreshQuota(silent: true));
+        }
         cloudSetupStatus = hardwareVoiceOnline
             ? (zh ? '已绑定 · 语音在线' : 'Bound · Voice online')
             : (zh ? '已绑定 · 等待语音连接' : 'Bound · Voice connecting');
       }
     } catch (_) {
+      if (!_current(session)) return;
       cloudSetupStatus = zh
           ? '自动验证暂未完成，将自动重试'
           : 'Verification pending; retrying automatically';
@@ -539,6 +594,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _completeBinding(Map event) async {
+    final session = _session;
     final challenge = _bindingChallenge;
     if (challenge == null ||
         event['challenge_id'] != challenge['challenge_id']) {
@@ -554,27 +610,28 @@ class AppState extends ChangeNotifier {
       );
       final did = result['device_id'] as String;
       await _vault.write(key: 'binding_$did', value: jsonEncode(result));
-      if (_disposed ||
+      if (!_current(session) ||
           did != boundDeviceId ||
           challenge['peripheral'] != ble?.deviceId) {
         return;
       }
       await _loadBinding(did);
+      if (!_current(session)) return;
       await ble?.send(
         Protocol.jsonFrame(0x3c, {...challenge, 'receipt': result['receipt']}),
       );
+      if (!_current(session)) return;
       _localNonce = '';
-      await api.bindDevice(did, boundDeviceName, hasCampModule: hasCampModule);
-      await api.updateAiConfig(
-        deviceId: did,
-        enabled: aiEnabled,
-        roleId: aiRoleId,
-        toneId: aiToneId,
-        longTermMemory: aiQuota.longTermMemory,
+      final account = await api.bindDevice(
+        did,
+        boundDeviceName,
+        hasCampModule: hasCampModule,
       );
-      aiQuota = await api.fetchQuota(did);
+      if (!_current(session) || did != boundDeviceId) return;
+      _applyAccount(account);
       _toast(zh ? '设备已自动激活并绑定，可以使用了' : 'Device activated and bound');
     } catch (_) {
+      if (!_current(session)) return;
       cloudSetupStatus = zh ? '绑定未完成，将自动重试' : 'Binding pending; retrying';
     } finally {
       _bindingInFlight = false;
@@ -603,6 +660,24 @@ class AppState extends ChangeNotifier {
         if (event is! Map<String, dynamic>) return;
         final text = _voiceEventText(event['text']);
         final kind = event['event'];
+        if (kind == 'ai_saved' || kind == 'ai_save_failed') {
+          final ack = _configAck;
+          if (ack != null && !ack.isCompleted) ack.complete(kind == 'ai_saved');
+          return;
+        }
+        if (kind == 'wifi_error') {
+          wifiScanning = false;
+          if (wifiStatus.state == WifiConnState.connecting) {
+            wifiStatus = const WifiStatus();
+          }
+          _toast(
+            zh && text != null && text.isNotEmpty
+                ? text
+                : (zh ? '配网未完成，请重试' : 'Check Wi-Fi settings and retry.'),
+          );
+          notifyListeners();
+          return;
+        }
         if (kind == 'processing' ||
             kind == 'stt' ||
             kind == 'reply' ||
@@ -675,6 +750,9 @@ class AppState extends ChangeNotifier {
               !_identityBusy) {
             _requiresNewPhone = true;
           }
+        }
+        if (raw is Map && raw['ai_enabled'] is bool && !_configPending) {
+          aiEnabled = raw['ai_enabled'] as bool;
         }
         final did = raw is Map ? raw['did'] : null;
         if (did is String &&
@@ -1142,10 +1220,13 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> triggerWifiScan() async {
+    if (wifiScanning || !_requireControl()) return;
+    final scan = ++_scan;
     wifiScanning = true;
     notifyListeners();
     if (demoMode) {
       await Future<void>.delayed(const Duration(milliseconds: 900));
+      if (_disposed || scan != _scan) return;
       wifiScanResults = const [
         WifiNetwork(ssid: 'Jeep-CarWiFi', rssi: -46),
         WifiNetwork(ssid: 'iPhone 16 Pro', rssi: -53),
@@ -1157,15 +1238,18 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (!isConnected) {
+    try {
+      await ble!.send(Protocol.wifiScan(), reportErrors: true);
+    } catch (_) {
+      if (_disposed || scan != _scan) return;
       wifiScanning = false;
+      _toast(zh ? '热点扫描请求发送失败' : 'Could not start scan');
       notifyListeners();
-      _toast(zh ? '请先蓝牙连接旋钮设备' : 'Connect knob via BLE first');
       return;
     }
-    await ble?.send(Protocol.wifiScan());
     Future<void>.delayed(const Duration(seconds: 8), () {
-      if (!_disposed && wifiScanning) {
+      if (!_disposed && scan == _scan && wifiScanning) {
+        _toast(zh ? '扫描超时，请重试' : 'Scan timed out. Try again.');
         wifiScanning = false;
         notifyListeners();
       }
@@ -1174,10 +1258,24 @@ class AppState extends ChangeNotifier {
 
   Future<void> connectWifi(String ssid, String password) async {
     if (!_requireControl()) return;
+    final session = _session;
+    if (ssid.trim().isEmpty ||
+        utf8.encode(ssid).length > 32 ||
+        utf8.encode(password).length > 63 ||
+        ssid.contains('\x00') ||
+        password.contains('\x00')) {
+      _toast(
+        zh
+            ? '热点名称需 1–32 字节，密码最多 63 字节'
+            : 'Use 1–32 bytes for the SSID and up to 63 for the password.',
+      );
+      return;
+    }
     wifiStatus = WifiStatus(state: WifiConnState.connecting, ssid: ssid);
     notifyListeners();
     if (demoMode) {
       await Future<void>.delayed(const Duration(milliseconds: 1200));
+      if (!_current(session)) return;
       _rememberHotspot(ssid);
       wifiStatus = WifiStatus(
         state: WifiConnState.connected,
@@ -1192,7 +1290,7 @@ class AppState extends ChangeNotifier {
     try {
       await ble!.send(Protocol.wifiConnect(ssid, password), reportErrors: true);
     } catch (_) {
-      if (_disposed) return;
+      if (!_current(session)) return;
       wifiStatus = const WifiStatus();
       _toast(
         zh ? '配网发送失败，请重新连接设备' : 'Could not send Wi-Fi settings. Reconnect.',
@@ -1408,49 +1506,160 @@ class AppState extends ChangeNotifier {
   }
 
   // ---- AI 语音配置 & 额度 ----
+  void _applyAccount(AiQuota account) {
+    _quotaAttempted = _hasQuota = true;
+    if (_configPending) {
+      aiQuota = account.copyWith(longTermMemory: aiQuota.longTermMemory);
+      return;
+    }
+    aiQuota = account;
+    _savedMemory = account.longTermMemory;
+    if (kAiRoles.any((role) => role.id == account.roleId)) {
+      aiRoleId = _savedRole = account.roleId!;
+    }
+    if (kVoiceTones.any((tone) => tone.id == account.toneId)) {
+      aiToneId = _savedTone = account.toneId!;
+    }
+  }
+
+  Future<void> refreshQuota({bool silent = false}) async {
+    if (demoMode || loadingQuota || _disposed) return;
+    final id = boundDeviceId;
+    if (api.authToken == null || _credentialDevice != id) {
+      if (!silent) _toast(zh ? '请先完成设备绑定' : 'Bind your device first.');
+      return;
+    }
+    final session = _session;
+    final revision = _configRevision;
+    _quotaAttempted = loadingQuota = true;
+    notifyListeners();
+    try {
+      final account = await api.fetchQuota(id);
+      if (_current(session) &&
+          boundDeviceId == id &&
+          revision == _configRevision) {
+        _applyAccount(account);
+      }
+    } catch (_) {
+      if (!silent && _current(session)) {
+        _toast(zh ? '暂时无法同步套餐，请稍后刷新' : 'Unable to refresh plan. Try again.');
+      }
+    } finally {
+      if (_current(session)) {
+        loadingQuota = false;
+        notifyListeners();
+      }
+    }
+  }
+
   void updateAiSettings({
     bool? enabled,
     String? roleId,
     String? toneId,
     bool? longTermMemory,
   }) {
+    if (!demoMode && (!_requireControl() || !_hasQuota)) {
+      if (canControl) {
+        _toast(zh ? '请等待设备配置同步，稍后再修改' : 'Wait for device settings to sync.');
+        if (!loadingQuota) unawaited(refreshQuota());
+      }
+      return;
+    }
     if (enabled != null) {
       aiEnabled = enabled;
-      prefs.setBool('ai_enabled', enabled);
     }
     if (roleId != null) {
       aiRoleId = roleId;
-      prefs.setString('ai_role', roleId);
     }
     if (toneId != null) {
       unawaited(stopSpeech());
       aiToneId = toneId;
-      prefs.setString('ai_tone', toneId);
     }
     if (longTermMemory != null) {
       aiQuota = aiQuota.copyWith(longTermMemory: longTermMemory);
     }
-    notifyListeners();
     if (!demoMode) {
-      ble?.send(
-        Protocol.setAiConfig(
-          enabled: aiEnabled,
-          roleId: aiRoleId,
-          toneId: aiToneId,
-          longTermMemory: aiQuota.longTermMemory,
-        ),
-      );
-      api
-          .updateAiConfig(
-            deviceId: boundDeviceId,
-            enabled: aiEnabled,
-            roleId: aiRoleId,
-            toneId: aiToneId,
-            longTermMemory: aiQuota.longTermMemory,
-          )
-          .catchError((_) {});
+      final revision = ++_configRevision;
+      _configPending = true;
+      _configTimer?.cancel();
+      _configTimer = Timer(const Duration(milliseconds: 320), () {
+        _configWrites = _configWrites.then((_) => _syncSettings(revision));
+      });
     }
-    _toast(s.aiSyncDone);
+    notifyListeners();
+  }
+
+  Future<void> _syncSettings(int revision) async {
+    if (revision != _configRevision) return;
+    final id = boundDeviceId;
+    final session = _session;
+    final enabled = aiEnabled;
+    final role = aiRoleId;
+    final tone = aiToneId;
+    final memory = aiQuota.longTermMemory;
+    final ack = _configAck = Completer<bool>();
+    bool applied = false;
+    bool syncedCloud = false;
+    try {
+      if (!canControl || api.authToken == null || _credentialDevice != id) {
+        return;
+      }
+      await ble!.send(
+        Protocol.setAiConfig(
+          enabled: enabled,
+          roleId: role,
+          toneId: tone,
+          longTermMemory: memory,
+        ),
+        reportErrors: true,
+      );
+      applied = await ack.future.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => false,
+      );
+      if (!applied ||
+          revision != _configRevision ||
+          boundDeviceId != id ||
+          !canControl) {
+        return;
+      }
+      await api.updateAiConfig(
+        deviceId: id,
+        enabled: enabled,
+        roleId: role,
+        toneId: tone,
+        longTermMemory: memory,
+      );
+      if (_current(session)) {
+        _savedMemory = memory;
+        _savedRole = role;
+        _savedTone = tone;
+      }
+      syncedCloud = true;
+    } catch (_) {
+      // Report the last confirmed step below.
+    } finally {
+      if (_configAck == ack) _configAck = null;
+      if (revision == _configRevision) {
+        _configPending = false;
+        if (syncedCloud) {
+          _toast(s.aiSyncDone);
+        } else {
+          aiRoleId = _savedRole;
+          aiToneId = _savedTone;
+          aiQuota = aiQuota.copyWith(longTermMemory: _savedMemory);
+          _toast(
+            applied
+                ? (zh
+                      ? '圆屏已保存，云端同步失败，请重试'
+                      : 'Saved on device. Retry cloud sync.')
+                : (zh ? '圆屏未确认保存，请重试' : 'Device did not confirm. Try again.'),
+          );
+          unawaited(refreshQuota(silent: true));
+        }
+        notifyListeners();
+      }
+    }
   }
 
   Future<void> toggleTonePreview(String toneId) async {
@@ -1546,8 +1755,9 @@ class AppState extends ChangeNotifier {
 
   /// 发送文字对话给 FastAPI 后台（含多轮记忆与工具调用），并自动执行返回的控灯/页面动作。
   Future<void> sendVoiceText(String rawText) async {
+    final session = _session;
     final text = rawText.trim();
-    if (text.isEmpty || voiceBusy) return;
+    if (text.isEmpty || voiceBusy || !_requireControl()) return;
     unawaited(stopSpeech());
     voiceProcessingText = '';
     voiceErrorText = '';
@@ -1558,6 +1768,7 @@ class AppState extends ChangeNotifier {
 
     if (demoMode) {
       await Future<void>.delayed(const Duration(milliseconds: 450));
+      if (!_current(session)) return;
       voiceBusy = false;
       final lower = text.toLowerCase();
       if (lower.contains('帐篷') ||
@@ -1615,6 +1826,7 @@ class AppState extends ChangeNotifier {
           'lang': zh ? 'zh' : 'en',
         },
       );
+      if (!_current(session) || !canControl) return;
       lastVoiceReply = (res['reply'] as String?) ?? '';
       final actions = res['actions'];
       if (actions is List) {
@@ -1635,13 +1847,16 @@ class AppState extends ChangeNotifier {
         unawaited(_speak(toneId: aiToneId, text: lastVoiceReply));
       }
     } catch (e) {
+      if (!_current(session)) return;
       lastVoiceReply = zh
           ? '请检查网络及设备绑定状态'
           : 'Check your network and device binding.';
       _toast(zh ? '云端 AI 请求失败，请检查网络' : 'Cloud AI request failed');
     } finally {
-      voiceBusy = false;
-      notifyListeners();
+      if (_current(session)) {
+        voiceBusy = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -1675,7 +1890,9 @@ class AppState extends ChangeNotifier {
       return;
     }
     try {
+      final session = _session;
       await api.clearMemory(boundDeviceId);
+      if (!_current(session)) return;
       aiQuota = aiQuota.copyWith(memorySummaryZh: '', memorySummaryEn: '');
       notifyListeners();
       _toast(zh ? '云端长期记忆已清空' : 'Cloud memory cleared');
@@ -1687,6 +1904,7 @@ class AppState extends ChangeNotifier {
   Future<bool> redeemActivationCode(String code) async {
     final trimmed = code.trim().toUpperCase();
     if (trimmed.length < 6) return false;
+    final session = _session;
     if (demoMode) {
       aiQuota = aiQuota.copyWith(
         planNameZh: '尊享年卡 · 已续期',
@@ -1704,11 +1922,13 @@ class AppState extends ChangeNotifier {
     }
     try {
       await api.redeemCode(boundDeviceId, trimmed);
-      aiQuota = await api.fetchQuota(boundDeviceId);
-      notifyListeners();
+      if (!_current(session)) return true;
+      await refreshQuota();
+      if (!_current(session)) return true;
       _toast(zh ? '激活码兑换成功' : 'Code redeemed');
       return true;
     } catch (_) {
+      if (!_current(session)) return false;
       _toast(zh ? '兑换失败，请检查激活码或后台连接' : 'Redeem failed');
       return false;
     }
@@ -1717,6 +1937,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelSession();
     instrument.reset();
     _brightnessLock?.cancel();
     _dialTransfer.cancel();

@@ -51,12 +51,13 @@ class CloudApi {
     Map<String, String>? query,
     Duration timeout = const Duration(seconds: 8),
   }) async {
+    final token = authToken;
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
       final req = await client.openUrl(method, _uri(path, query));
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      if (authToken != null && authToken!.isNotEmpty) {
-        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $authToken');
+      if (token != null && token.isNotEmpty) {
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       }
       if (body != null) {
         req.headers.contentType = ContentType.json;
@@ -82,14 +83,20 @@ class CloudApi {
   /// 查询设备 AI 语音额度与套餐状态：GET /api/v1/devices/{id}/quota
   Future<AiQuota> fetchQuota(String deviceId) async {
     final d = await _request('GET', '/api/v1/devices/$deviceId/quota');
+    return _account(d);
+  }
+
+  AiQuota _account(Map<String, dynamic> d) {
     return AiQuota(
+      roleId: d['role_id'] as String?,
+      toneId: d['tone_id'] as String?,
       planNameZh: (d['plan_name_zh'] as String?) ?? '基础套餐',
       planNameEn: (d['plan_name_en'] as String?) ?? 'Standard Plan',
-      expireDate: (d['expire_date'] as String?) ?? '2027-12-08',
+      expireDate: (d['expire_date'] as String?) ?? '--',
       todayUsed: (d['today_used'] as num?)?.toInt() ?? 0,
-      todayLimit: (d['today_limit'] as num?)?.toInt() ?? 100,
+      todayLimit: (d['today_limit'] as num?)?.toInt() ?? 0,
       monthUsed: (d['month_used'] as num?)?.toInt() ?? 0,
-      monthLimit: (d['month_limit'] as num?)?.toInt() ?? 2000,
+      monthLimit: (d['month_limit'] as num?)?.toInt() ?? 0,
       longTermMemory: (d['memory_enabled'] as bool?) ?? true,
       memorySummaryZh: (d['memory_zh'] as String?) ?? '',
       memorySummaryEn: (d['memory_en'] as String?) ?? '',
@@ -135,14 +142,14 @@ class CloudApi {
   );
 
   /// 绑定设备及模块能力：POST /api/v1/devices/bind
-  Future<void> bindDevice(
+  Future<AiQuota> bindDevice(
     String deviceId,
     String alias, {
     bool? hasCampModule,
   }) {
     final body = <String, Object?>{'device_id': deviceId, 'alias': alias};
     if (hasCampModule != null) body['has_camp_module'] = hasCampModule;
-    return _request('POST', '/api/v1/devices/bind', body: body);
+    return _request('POST', '/api/v1/devices/bind', body: body).then(_account);
   }
 
   /// 同步设备选配模块（纯射灯 vs 含露营电机盒）：PUT /api/v1/devices/{id}/modules

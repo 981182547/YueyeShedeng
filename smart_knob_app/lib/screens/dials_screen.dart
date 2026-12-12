@@ -25,239 +25,271 @@ class DialsScreen extends StatelessWidget {
     void step(int delta) =>
         st.previewDial((dial.id + delta) % kDialThemes.length);
     return ListView(
+      key: ValueKey(st.instrumentPanel),
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
       children: [
-        _Panel(
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Expanded(child: Text(dial.name(zh), style: _heading)),
-                  if (!applied && active >= 0)
-                    TextButton(
-                      onPressed: () => st.previewDial(active),
-                      child: Text(
-                        zh ? '查看当前表盘' : 'View active',
+        SegmentedButton<bool>(
+          showSelectedIcon: false,
+          style: SegmentedButton.styleFrom(
+            selectedBackgroundColor: AppColors.surfaceHi,
+            selectedForegroundColor: AppColors.cyan,
+            foregroundColor: AppColors.textLo,
+            minimumSize: const Size(0, 48),
+            side: const BorderSide(color: AppColors.border),
+          ),
+          segments: [
+            ButtonSegment(value: false, label: Text(zh ? '表盘样式' : 'Dials')),
+            ButtonSegment(
+              value: true,
+              label: Text(zh ? '调平与设置' : 'Level & settings'),
+            ),
+          ],
+          selected: {st.instrumentPanel},
+          onSelectionChanged: (choice) => st.openInstrumentPanel(choice.first),
+        ),
+        const SizedBox(height: 12),
+        if (!st.instrumentPanel) ...[
+          _Panel(
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: Text(dial.name(zh), style: _heading)),
+                    if (!applied && active >= 0)
+                      TextButton(
+                        onPressed: () => st.previewDial(active),
+                        child: Text(
+                          zh ? '查看当前表盘' : 'View active',
+                          style: TextStyle(color: color),
+                        ),
+                      )
+                    else
+                      Text(
+                        applied
+                            ? (zh ? '圆屏使用中' : 'Active')
+                            : (zh ? '预览' : 'Preview'),
                         style: TextStyle(color: color),
                       ),
-                    )
-                  else
-                    Text(
-                      applied
-                          ? (zh ? '圆屏使用中' : 'Active')
-                          : (zh ? '预览' : 'Preview'),
-                      style: TextStyle(color: color),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onHorizontalDragEnd: (d) {
-                  if ((d.primaryVelocity ?? 0).abs() > 75) {
-                    step(d.primaryVelocity! < 0 ? 1 : -1);
-                  }
-                },
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    Container(
-                      width: size,
-                      height: size,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: color.withValues(alpha: .13),
-                            blurRadius: 27,
-                          ),
-                        ],
-                      ),
-                      child: DialPreview(dial: dial, state: st, size: size),
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        IconButton(
-                          tooltip: zh ? '上一个' : 'Previous',
-                          icon: const Icon(Icons.chevron_left_rounded),
-                          onPressed: () => step(-1),
-                        ),
-                        IconButton(
-                          tooltip: zh ? '下一个' : 'Next',
-                          icon: const Icon(Icons.chevron_right_rounded),
-                          onPressed: () => step(1),
-                        ),
-                      ],
-                    ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                height: 52,
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: pending || applied || !st.canControl
-                      ? null
-                      : () => st.pushDialToKnob(dial.id),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: color,
-                    foregroundColor: AppColors.bg,
-                    disabledBackgroundColor: color.withValues(alpha: .12),
-                    disabledForegroundColor: color,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(15),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                const SizedBox(height: 10),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onHorizontalDragEnd: (d) {
+                    if ((d.primaryVelocity ?? 0).abs() > 75) {
+                      step(d.primaryVelocity! < 0 ? 1 : -1);
+                    }
+                  },
+                  child: Stack(
+                    alignment: Alignment.center,
                     children: [
-                      if (pending)
-                        const SizedBox.square(
-                          dimension: 19,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      else
-                        Icon(
-                          applied
-                              ? Icons.check_circle_rounded
-                              : Icons.watch_outlined,
-                          size: 20,
+                      Container(
+                        width: size,
+                        height: size,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: color.withValues(alpha: .13),
+                              blurRadius: 27,
+                            ),
+                          ],
                         ),
-                      const SizedBox(width: 9),
-                      Flexible(
-                        child: Text(
-                          pending
-                              ? s.dialWaiting
-                              : applied
-                              ? (zh ? '圆屏已显示' : 'Applied')
-                              : !st.isConnected
-                              ? (zh ? '连接设备后应用' : 'Connect to apply')
-                              : !st.canControl
-                              ? st.linkLabel
-                              : s.dialPushBtn,
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
+                        child: DialPreview(dial: dial, state: st, size: size),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          IconButton(
+                            tooltip: zh ? '上一个' : 'Previous',
+                            icon: const Icon(Icons.chevron_left_rounded),
+                            onPressed: () => step(-1),
                           ),
-                        ),
+                          IconButton(
+                            tooltip: zh ? '下一个' : 'Next',
+                            icon: const Icon(Icons.chevron_right_rounded),
+                            onPressed: () => step(1),
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(height: 18),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(s.dialGallery, style: _heading),
-              ),
-              const SizedBox(height: 10),
-              GridView.count(
-                shrinkWrap: true,
-                primary: false,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisCount: 3,
-                mainAxisExtent: 111,
-                mainAxisSpacing: 9,
-                crossAxisSpacing: 9,
-                children: [
-                  for (final d in kDialThemes)
-                    Semantics(
-                      button: true,
-                      selected: d.id == dial.id,
-                      label: d.name(zh),
-                      child: Material(
-                        color: d.id == dial.id
-                            ? color.withValues(alpha: .1)
-                            : AppColors.bg,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          side: BorderSide(
-                            color: d.id == dial.id ? color : AppColors.border,
-                            width: 1.5,
+                const SizedBox(height: 16),
+                SizedBox(
+                  height: 52,
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: pending || applied || !st.canControl
+                        ? null
+                        : () => st.pushDialToKnob(dial.id),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: color,
+                      foregroundColor: AppColors.bg,
+                      disabledBackgroundColor: color.withValues(alpha: .12),
+                      disabledForegroundColor: color,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(15),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (pending)
+                          const SizedBox.square(
+                            dimension: 19,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        else
+                          Icon(
+                            applied
+                                ? Icons.check_circle_rounded
+                                : Icons.watch_outlined,
+                            size: 20,
+                          ),
+                        const SizedBox(width: 9),
+                        Flexible(
+                          child: Text(
+                            pending
+                                ? s.dialWaiting
+                                : applied
+                                ? (zh ? '圆屏已显示' : 'Applied')
+                                : !st.isConnected
+                                ? (zh ? '连接设备后应用' : 'Connect to apply')
+                                : !st.canControl
+                                ? st.linkLabel
+                                : s.dialPushBtn,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          onTap: () => st.previewDial(d.id),
-                          child: Stack(
-                            children: [
-                              Positioned.fill(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(6),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Flexible(
-                                        child: FittedBox(
-                                          child: DialPreview(
-                                            state: st,
-                                            dial: d,
-                                            size: 74,
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(s.dialGallery, style: _heading),
+                ),
+                const SizedBox(height: 10),
+                GridView.count(
+                  shrinkWrap: true,
+                  primary: false,
+                  physics: const NeverScrollableScrollPhysics(),
+                  crossAxisCount: 3,
+                  mainAxisExtent: 111,
+                  mainAxisSpacing: 9,
+                  crossAxisSpacing: 9,
+                  children: [
+                    for (final d in kDialThemes)
+                      Semantics(
+                        button: true,
+                        selected: d.id == dial.id,
+                        label: d.name(zh),
+                        child: Material(
+                          color: d.id == dial.id
+                              ? color.withValues(alpha: .1)
+                              : AppColors.bg,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: BorderSide(
+                              color: d.id == dial.id ? color : AppColors.border,
+                              width: 1.5,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () => st.previewDial(d.id),
+                            child: Stack(
+                              children: [
+                                Positioned.fill(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(6),
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Flexible(
+                                          child: FittedBox(
+                                            child: DialPreview(
+                                              state: st,
+                                              dial: d,
+                                              size: 74,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      const SizedBox(height: 5),
-                                      FittedBox(
-                                        child: Text(
-                                          d.name(zh),
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
-                                            color: d.id == dial.id
-                                                ? color
-                                                : AppColors.textHi,
+                                        const SizedBox(height: 5),
+                                        FittedBox(
+                                          child: Text(
+                                            d.name(zh),
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                              color: d.id == dial.id
+                                                  ? color
+                                                  : AppColors.textHi,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                              if (active == d.id)
-                                const Positioned(
-                                  right: 4,
-                                  top: 4,
-                                  child: Icon(
-                                    Icons.check_circle_rounded,
-                                    color: AppColors.online,
-                                    size: 17,
+                                if (active == d.id)
+                                  const Positioned(
+                                    right: 4,
+                                    top: 4,
+                                    child: Icon(
+                                      Icons.check_circle_rounded,
+                                      color: AppColors.online,
+                                      size: 17,
+                                    ),
                                   ),
-                                ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ] else ...[
+          _LevelPanel(state: st),
+          const SizedBox(height: 14),
+          _Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(zh ? '屏幕与声音' : 'Display & sound', style: _heading),
+                if (!st.instrument.settingsOk)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      zh ? '圆屏未能保存设置，重启后可能恢复原值' : 'Could not save settings. Changes may be lost on restart.',
+                      style: const TextStyle(color: AppColors.amber),
                     ),
-                ],
-              ),
-            ],
+                  ),
+                _Adjustment(
+                  state: st,
+                  channel: 1,
+                  title: s.screenBright,
+                  icon: Icons.brightness_6_outlined,
+                ),
+                _Adjustment(
+                  state: st,
+                  channel: 2,
+                  title: zh ? '扬声器音量' : 'Speaker volume',
+                  icon: Icons.volume_up_outlined,
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 14),
-        _LevelPanel(state: st),
-        const SizedBox(height: 14),
-        _Panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(zh ? '屏幕与声音' : 'Display & sound', style: _heading),
-              _Adjustment(
-                state: st,
-                channel: 1,
-                title: s.screenBright,
-                icon: Icons.brightness_6_outlined,
-              ),
-              _Adjustment(
-                state: st,
-                channel: 2,
-                title: zh ? '扬声器音量' : 'Speaker volume',
-                icon: Icons.volume_up_outlined,
-              ),
-            ],
-          ),
-        ),
+        ],
       ],
     );
   }
@@ -329,7 +361,26 @@ class _LevelPanel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(st.zh ? '姿态调平' : 'Level calibration', style: _heading),
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(st.zh ? '姿态调平' : 'Level calibration', style: _heading),
+              if (inst.calibrated != null)
+                Text(
+                  inst.calibrated!
+                      ? (st.zh ? '基准已保存' : 'Reference saved')
+                      : (st.zh ? '未设置基准' : 'No reference'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: inst.calibrated!
+                        ? AppColors.online
+                        : AppColors.textLo,
+                  ),
+                ),
+            ],
+          ),
           const SizedBox(height: 14),
           Row(
             children: [
