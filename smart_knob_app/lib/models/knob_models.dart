@@ -280,37 +280,41 @@ class CampState {
 
 /// 车内旋钮硬件遥测（电量、前舱/车尾链路、电瓶电压、六轴姿态、模块能力位）。
 class KnobTelemetry {
-  final int batteryPct;      // 旋钮内置锂电池电量 0~100%
+  final int? batteryPct;     // 未收到设备实测值时为 null
   final bool charging;       // Type-C 是否正在充电
-  final int vehicleBatteryMv; // 前舱电瓶电压（mV，如 12600 = 12.6V）
+  final int? vehicleBatteryMv; // 前舱电瓶实测电压（mV），未知为 null
   final bool frontBoardLinked; // 车内 S3 <-> 前舱 C3 射灯板是否已连
   final bool rearBoardLinked;  // 车内 S3 <-> 车尾 C3 电机盒是否已连
   final int capabilities;    // 模块能力位 DeviceCap
-  final double rollDeg;      // QMI8658 侧倾角（度）
-  final double pitchDeg;     // QMI8658 俯仰角（度）
+  final double? rollDeg;     // QMI8658 侧倾角（度），未知为 null
+  final double? pitchDeg;    // QMI8658 俯仰角（度），未知为 null
   final int activeDialId;    // 当前旋钮正在显示的表盘 ID
   final String knobFw;       // 车内旋钮固件版本
   final String frontFw;      // 前舱灯控固件版本
   final String rearFw;       // 车尾电机盒固件版本
 
   const KnobTelemetry({
-    this.batteryPct = 84,
+    this.batteryPct,
     this.charging = false,
-    this.vehicleBatteryMv = 12600,
-    this.frontBoardLinked = true,
+    this.vehicleBatteryMv,
+    this.frontBoardLinked = false,
     this.rearBoardLinked = false,
     this.capabilities = DeviceCap.lights,
-    this.rollDeg = 4.2,
-    this.pitchDeg = 7.5,
-    this.activeDialId = 0,
+    this.rollDeg,
+    this.pitchDeg,
+    this.activeDialId = -1,
     this.knobFw = '2.0.1',
     this.frontFw = '2.0.0',
     this.rearFw = '2.0.0',
   });
 
-  double get vehicleVolts => vehicleBatteryMv / 1000.0;
-  bool get lowVehicleBattery => vehicleBatteryMv > 0 && vehicleBatteryMv < 11600;
-  bool get lowMotorBattery => vehicleBatteryMv > 0 && vehicleBatteryMv < 11800;
+  double? get vehicleVolts =>
+      frontBoardLinked && (vehicleBatteryMv ?? 0) > 0
+          ? vehicleBatteryMv! / 1000.0
+          : null;
+  bool get lowVehicleBattery => (vehicleVolts ?? double.infinity) < 11.6;
+  bool get lowMotorBattery => (vehicleVolts ?? double.infinity) < 11.8;
+  bool get hasAttitude => rollDeg != null && pitchDeg != null;
   bool get hasCampCapability =>
       rearBoardLinked || (capabilities & DeviceCap.camp) != 0;
 
@@ -331,7 +335,10 @@ class KnobTelemetry {
       KnobTelemetry(
         batteryPct: batteryPct ?? this.batteryPct,
         charging: charging ?? this.charging,
-        vehicleBatteryMv: vehicleBatteryMv ?? this.vehicleBatteryMv,
+        // Drop stale samples as soon as the front link goes away.
+        vehicleBatteryMv: (frontBoardLinked ?? this.frontBoardLinked)
+            ? vehicleBatteryMv ?? this.vehicleBatteryMv
+            : null,
         frontBoardLinked: frontBoardLinked ?? this.frontBoardLinked,
         rearBoardLinked: rearBoardLinked ?? this.rearBoardLinked,
         capabilities: capabilities ?? this.capabilities,

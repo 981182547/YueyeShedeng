@@ -1,4 +1,4 @@
-> 当前联调版本：1.0.4+5。服务入口内置，移除客户填写地址/口令步骤；连接蓝牙并配网后自动激活、绑定。新后端2.2.0与OJoy0.3.0需配套更新。尚需实板验收，不代表可量产发布。
+> 当前联调版本：1.0.5+6。表盘发送等待真实设备完成渲染后通过 telemetry.dial 确认，8 秒未确认则超时；断开取消等待。真实设备未上报的电量/姿态、未连接前舱的电压显示未知，Demo 保留演示数据。更换手机请在旋钮屏幕「设置」中选择「允许新手机」。尚需实板验收。
 
 # SPOTLIGHT 2.0 — 车载智能语音旋钮配套 App
 
@@ -40,7 +40,7 @@
 | `0x22` | `opSetSensor` | `[autoLight, dayDuty, luxHi, luxLo, rainAmber, autoScreen, scrBright, strobeSpeed]`（8 B） | 光敏/雨滴/屏幕背光/爆闪节奏（`0`=慢、`1`=三连闪、`2`=快） |
 | `0x30` | `opWifiScan` | 空 | 触发 ESP32-S3 扫描周围 2.4G Wi-Fi 热点 |
 | `0x32` | `opWifiConnect` | UTF-8 JSON `{"ssid":"...","pwd":"..."}` | 下发热点凭证 |
-| `0x34` | `opSetDial` | `[dialId]`（1 B，`0~5`） | 切换 1.6" 圆屏表盘主题 |
+| `0x34` | `opSetDial` | `[dialId]`（1 B，`0~5`） | 请求切换圆屏表盘；仅在设备完成渲染并通过 `0x21` 上报匹配的 `dial` 后确认成功，BLE 写入完成不算显示回执 |
 | `0x35` | `opOtaStart` | UTF-8 URL（可空） | 通知旋钮通过 Wi-Fi 拉取固件 OTA |
 | `0x37` | `opCalibrateImu` | 空 | QMI8658 六轴姿态仪水平归零校准 |
 | `0x38` | `opPairFront` | 空 | 通知车内 S3 搜索配对前舱 C3 BLE 灯控板 |

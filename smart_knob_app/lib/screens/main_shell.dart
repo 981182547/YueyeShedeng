@@ -172,12 +172,14 @@ class _MainShellState extends State<MainShell> {
                             ? Icons.battery_charging_full_rounded
                             : Icons.battery_std_rounded,
                         size: 13,
-                        color: tel.batteryPct < 20
+                        color: tel.batteryPct == null
+                            ? AppColors.textLo
+                            : tel.batteryPct! < 20
                             ? AppColors.accent
                             : AppColors.online,
                       ),
                       Text(
-                        '${tel.batteryPct}%',
+                        tel.batteryPct == null ? '--' : '${tel.batteryPct}%',
                         style: const TextStyle(
                           color: AppColors.textHi,
                           fontSize: 10.5,

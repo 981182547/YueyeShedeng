@@ -37,7 +37,8 @@ class _DialsScreenState extends State<DialsScreen> {
       (d) => d.id == st.selectedDialId,
       orElse: () => kDialThemes.first,
     );
-    final isSynced = selected.id == tel.activeDialId;
+    final isSynced = st.isConnected && selected.id == tel.activeDialId;
+    final isPending = st.pendingDialId != null;
     final litMask = _buildLitMask(st);
 
     return ListView(
@@ -197,7 +198,7 @@ class _DialsScreenState extends State<DialsScreen> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: () {
+                      onPressed: isPending || !st.isConnected ? null : () {
                         HapticFeedback.mediumImpact();
                         st.pushDialToKnob(selected.id);
                       },
@@ -209,9 +210,15 @@ class _DialsScreenState extends State<DialsScreen> {
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      icon: const Icon(Icons.sync_rounded, size: 18),
+                      icon: isPending
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.sync_rounded, size: 18),
                       label: Text(
-                        s.dialPushBtn,
+                        isPending ? s.dialWaiting : s.dialPushBtn,
                         style: const TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
@@ -250,7 +257,7 @@ class _DialsScreenState extends State<DialsScreen> {
           itemBuilder: (context, idx) {
             final d = kDialThemes[idx];
             final isSel = d.id == st.selectedDialId;
-            final isAct = d.id == tel.activeDialId;
+            final isAct = st.isConnected && d.id == tel.activeDialId;
             return Material(
               color: AppColors.surface,
               borderRadius: BorderRadius.circular(18),
@@ -489,7 +496,7 @@ class _DialsScreenState extends State<DialsScreen> {
 
 class _AttitudeTile extends StatelessWidget {
   final String label;
-  final double deg;
+  final double? deg;
   final Color color;
 
   const _AttitudeTile({
@@ -500,7 +507,8 @@ class _AttitudeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final norm = (deg / 45.0).clamp(-1.0, 1.0);
+    final value = deg;
+    final norm = ((value ?? 0) / 45.0).clamp(-1.0, 1.0);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
@@ -524,9 +532,9 @@ class _AttitudeTile extends StatelessWidget {
                 ),
               ),
               Text(
-                '${deg >= 0 ? '+' : ''}${deg.toStringAsFixed(1)}°',
+                value == null ? '--' : '${value >= 0 ? '+' : ''}${value.toStringAsFixed(1)}°',
                 style: TextStyle(
-                  color: deg.abs() >= 20 ? AppColors.accent : color,
+                  color: value == null ? AppColors.textLo : value.abs() >= 20 ? AppColors.accent : color,
                   fontSize: 16,
                   fontWeight: FontWeight.w800,
                   fontFeatures: const [FontFeature.tabularFigures()],
@@ -552,13 +560,13 @@ class _AttitudeTile extends StatelessWidget {
                       ),
                     ),
                     Container(width: 1.5, height: 6, color: AppColors.border),
-                    Positioned(
+                    if (value != null) Positioned(
                       left: (cx - 4).clamp(0.0, w - 8),
                       child: Container(
                         width: 8,
                         height: 6,
                         decoration: BoxDecoration(
-                          color: deg.abs() >= 20 ? AppColors.accent : color,
+                          color: value.abs() >= 20 ? AppColors.accent : color,
                           borderRadius: BorderRadius.circular(3),
                         ),
                       ),

@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from ..config import settings
 from ..schemas import TtsResponse
+from .http_client import http_client
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +53,11 @@ async def synthesize(text: str | None, tone_id: str, language: str) -> TtsRespon
         "text": text, "voice": voice, "format": "mp3", "sample_rate": 24000,
     }}
     try:
-        async with httpx.AsyncClient(timeout=settings.tts_timeout_sec) as client:
+        async with http_client(timeout=settings.tts_timeout_sec) as client:
             response = await asyncio.wait_for(client.post(
                 endpoint(), json=payload,
                 headers={"Authorization": f"Bearer {settings.tts_api_key}"},
+                timeout=settings.tts_timeout_sec,
             ), timeout=settings.tts_timeout_sec)
             response.raise_for_status()
             result = response.json()

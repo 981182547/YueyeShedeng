@@ -4,6 +4,7 @@ import os
 import importlib
 import tempfile
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ os.environ["DB_PATH"] = _tmp.name + "/tts.db"
 
 from app.main import app
 from app.services import tts
+from app.services import http_client as transport
 main = importlib.import_module('app.main')
 
 HTTP_CLIENT = httpx.AsyncClient
@@ -35,12 +37,14 @@ class TtsTests(unittest.TestCase):
         self.config.stop()
         self.access.stop()
 
+    @contextmanager
     def mock_upstream(self, response, seen):
         def handler(request):
             seen.append(request)
             return response
-        return patch.object(tts.httpx, "AsyncClient", side_effect=lambda **kwargs:
-                            HTTP_CLIENT(transport=httpx.MockTransport(handler), **kwargs))
+        with patch.dict(transport._clients, clear=True), patch.object(tts.httpx, "AsyncClient", side_effect=lambda **kwargs:
+                            HTTP_CLIENT(transport=httpx.MockTransport(handler), **kwargs)):
+            yield
 
     def test_all_tones_and_preview_cache(self):
         self.assertEqual(len(self.client.get('/api/v1/voice/voices').json()['voices']), 4)

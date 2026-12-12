@@ -61,6 +61,7 @@ class BleManager {
   StreamSubscription<BluetoothConnectionState>? _connSub;
   StreamSubscription<List<int>>? _notifySub;
   Future<void> _writeChain = Future.value();
+  int _connectionGeneration = 0;
 
   void _setState(Conn s) {
     _state = s;
@@ -355,21 +356,32 @@ class BleManager {
     await reconnectLast();
   }
 
-  Future<void> send(Uint8List msg) {
-    if (_state != Conn.connected) return Future.value();
-    _writeChain = _writeChain.then((_) => _write(msg)).catchError((e) {
+  Future<void> send(Uint8List msg, {bool reportErrors = false}) {
+    if (_state != Conn.connected || _rx == null) {
+      return reportErrors
+          ? Future.error(StateError('BLE is disconnected'))
+          : Future.value();
+    }
+    final generation = _connectionGeneration;
+    final write = _writeChain.then((_) => _write(msg, generation));
+    _writeChain = write.catchError((e) {
       _log(_s.bleSendFailed(e));
     });
-    return _writeChain;
+    return reportErrors ? write : _writeChain;
   }
 
-  Future<void> _write(Uint8List msg) async {
+  Future<void> _write(Uint8List msg, int generation) async {
     final c = _rx;
-    if (c == null) return;
+    if (c == null || !isConnected || generation != _connectionGeneration) {
+      throw StateError('BLE connection changed before write');
+    }
     final noResp = !c.properties.write && c.properties.writeWithoutResponse;
     final chunk = (_mtu - 3).clamp(20, 512);
     var i = 0;
     while (i < msg.length) {
+      if (!isConnected || generation != _connectionGeneration) {
+        throw StateError('BLE connection changed during write');
+      }
       final end = (i + chunk < msg.length) ? i + chunk : msg.length;
       await c.write(msg.sublist(i, end), withoutResponse: noResp);
       i = end;
@@ -392,6 +404,7 @@ class BleManager {
   }
 
   void _cleanup() {
+    _connectionGeneration++;
     _scanSub?.cancel();
     _scanSub = null;
     _connSub?.cancel();

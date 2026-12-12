@@ -8,17 +8,17 @@
 #include "esp_timer.h"
 #include "esp_websocket_client.h"
 #include "esp_wifi.h"
-#include "esp_wn_iface.h"
-#include "esp_wn_models.h"
 #include "freertos/queue.h"
 #include "hardware.h"
 #include "identity.h"
 #include "light_state.h"
-#include "model_path.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "talk_request.h"
+#include "ui/port.h"
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -29,11 +29,15 @@ constexpr char TAG[] = "SPOTLIGHT";
 constexpr int kSamples = 480;
 enum Phase { Offline, Idle, Listening, Thinking, Speaking, Error };
 std::atomic<Phase> phase{Offline};
-std::atomic<bool> wifi_up{false}, ws_up{false}, recording{false}, ending{false};
+std::atomic<bool> wifi_up{false}, ws_up{false}, ending{false};
 std::atomic<bool> reconnect{true}, report_dirty{true};
+spotlight::TalkRequest talk;
+std::atomic<int> requested_dial{0}, displayed_dial{-1}, display_light{80};
+std::atomic<int> selected_mode{1}, battery{-1};
+std::atomic<float> roll{0}, pitch{0};
+std::atomic<bool> settings_dirty{false};
 std::atomic<int> level{0};
 std::atomic<int> wifi_state{0};
-std::atomic<int> turn_id{0};
 std::atomic<bool> ai_enabled{true};
 std::atomic<bool> activated{false}, factory_ready{false},
     local_authorized{false};
@@ -42,7 +46,20 @@ ojoy::Devices devices;
 ojoy::Screen screen;
 ojoy::Audio audio;
 spotlight::LightState lights;
-std::mutex state_mutex, socket_mutex, config_mutex;
+std::mutex state_mutex, socket_mutex, config_mutex, ui_mutex;
+// Never acquire socket_mutex or perform network/BLE I/O with voice_mutex held.
+// Gesture publication and inbound state/RPC commits share this short critical
+// section.
+std::mutex voice_mutex;
+spotlight::VoiceSession voice_session;
+std::atomic<uint32_t> socket_epoch{0};
+bool socket_events_enabled = false; // voice_mutex; disable before stop/destroy.
+struct SocketContext {
+  uint32_t epoch = 0;
+  int opcode = 0;
+  std::vector<uint8_t> fragment;
+} socket_context; // WebSocket task only; reset by NetworkTask after destroy.
+std::string transcript, reply, ui_error, processing;
 std::string ssid, password, server = identity::kServer, token, device_id;
 std::string owner_id, ble_nonce, pending_id, pending_nonce, pending_client;
 int64_t pending_until = 0;
@@ -55,6 +72,7 @@ struct Pcm {
 struct Control {
   uint8_t op;
   std::vector<uint8_t> data;
+  uint32_t epoch = 0;
 };
 
 std::string String(cJSON *json, const char *key) {
@@ -71,14 +89,16 @@ std::string Encode(cJSON *json) {
   cJSON_free(raw);
   return text;
 }
-bool SendText(const std::string &text) {
+bool SendText(const std::string &text, uint32_t epoch = 0,
+              uint32_t generation = 0) {
   std::lock_guard<std::mutex> guard(socket_mutex);
-  return socket_client && ws_up &&
+  return socket_client && ws_up && (!epoch || epoch == socket_epoch.load()) &&
+         (!generation || talk.AcceptsTurn(generation)) &&
          esp_websocket_client_send_text(socket_client, text.data(), text.size(),
-                                        pdMS_TO_TICKS(500)) >= 0;
+                                        pdMS_TO_TICKS(500)) == int(text.size());
 }
-void SendJson(cJSON *json) {
-  SendText(Encode(json));
+void SendJson(cJSON *json, uint32_t epoch) {
+  SendText(Encode(json), epoch);
   cJSON_Delete(json);
 }
 void BleJson(uint8_t op, cJSON *json) {
@@ -86,11 +106,55 @@ void BleJson(uint8_t op, cJSON *json) {
   cJSON_Delete(json);
   OJoyBle::Send(op, {text.begin(), text.end()});
 }
-void Event(const char *event, const std::string &text = "") {
+void UpdateEvent(const char *event, const std::string &text) {
+  {
+    std::lock_guard<std::mutex> guard(ui_mutex);
+    if (!std::strcmp(event, "stt")) {
+      transcript = text;
+      ui_error.clear();
+    } else if (!std::strcmp(event, "reply"))
+      reply = text;
+    else if (!std::strcmp(event, "processing"))
+      processing = text;
+    else if (!std::strcmp(event, "error"))
+      ui_error = text;
+  }
+}
+void NotifyEvent(const char *event, const std::string &text,
+                 uint32_t turn = 0) {
   auto *json = cJSON_CreateObject();
   cJSON_AddStringToObject(json, "event", event);
   cJSON_AddStringToObject(json, "text", text.c_str());
+  cJSON_AddNumberToObject(
+      json, "turn",
+      turn ? turn : spotlight::TalkRequest::Generation(talk.Get()));
   BleJson(0x3b, json);
+}
+void Event(const char *event, const std::string &text = "") {
+  UpdateEvent(event, text);
+  NotifyEvent(event, text);
+}
+void VoiceStatus(uint32_t generation, Phase next, const char *event = nullptr,
+                 const std::string &text = "") {
+  {
+    std::lock_guard<std::mutex> guard(voice_mutex);
+    if (!talk.AcceptsTurn(generation))
+      return;
+    phase = next;
+    if (event)
+      UpdateEvent(event, text);
+  }
+  if (event)
+    NotifyEvent(event, text, generation);
+}
+// Caller holds voice_mutex. Invalidate queued jobs before publishing offline.
+void DisconnectVoice() {
+  ++socket_epoch;
+  voice_session.Close();
+  ws_up = false;
+  talk.Cancel();
+  phase = Offline;
+  ending = true;
 }
 void Save(const char *key, const std::string &value) {
   nvs_handle_t nvs;
@@ -156,34 +220,36 @@ bool Apply(cJSON *array) {
   return true;
 }
 void StopRecording() {
-  if (recording.exchange(false)) {
-    SendText("{\"type\":\"listen\",\"state\":\"stop\"}");
+  // CaptureTask owns start, PCM and stop in order; releasing never queues more
+  // PCM.
+  std::lock_guard<std::mutex> guard(voice_mutex);
+  talk.Release();
+  if (phase == Listening)
     phase = Thinking;
-  }
 }
 void StartRecording(bool manual) {
+  (void)manual;
   if (!ai_enabled) {
     Event("error", "AI语音已关闭，请在App中启用");
     return;
   }
+  std::unique_lock<std::mutex> guard(voice_mutex);
   if (!ws_up || phase == Offline) {
+    guard.unlock();
     Event("error", "服务器未连接，请先在App保存Wi-Fi及服务器配置");
     return;
   }
-  recording = false;
-  if (phase == Speaking || phase == Thinking)
-    SendText("{\"type\":\"abort\"}");
-  xQueueReset(playback);
-  ending = false;
-  gpio_set_level(ojoy::kAmp, 0);
-  auto *start = cJSON_CreateObject();
-  cJSON_AddStringToObject(start, "type", "listen");
-  cJSON_AddStringToObject(start, "state", "start");
-  cJSON_AddStringToObject(start, "mode", manual ? "manual" : "auto");
-  cJSON_AddNumberToObject(start, "turn", ++turn_id);
-  SendJson(start);
+  if (spotlight::TalkRequest::Held(talk.Get()))
+    return;
+  {
+    std::lock_guard<std::mutex> guard(ui_mutex);
+    transcript.clear();
+    reply.clear();
+    ui_error.clear();
+    processing.clear();
+  }
+  talk.Press();
   phase = Listening;
-  recording = true;
 }
 void WifiConfig() {
   wifi_config_t cfg{};
@@ -199,11 +265,14 @@ void WifiConfig() {
   esp_wifi_set_config(WIFI_IF_STA, &cfg);
   esp_wifi_connect();
 }
+void Enqueue(uint8_t op, std::vector<uint8_t> data);
 void WifiEvent(void *, esp_event_base_t base, int32_t id, void *data) {
   if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     wifi_up = true;
     wifi_state = 2;
     reconnect = true;
+  } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+    Enqueue(0xf4, {});
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
     wifi_up = false;
     const auto reason =
@@ -213,31 +282,50 @@ void WifiEvent(void *, esp_event_base_t base, int32_t id, void *data) {
                   reason == WIFI_REASON_HANDSHAKE_TIMEOUT)
                      ? 3
                      : 0;
-    ws_up = false;
-    recording = false;
-    phase = Offline;
+    std::lock_guard<std::mutex> guard(voice_mutex);
+    DisconnectVoice();
+  }
+}
+void QueueControl(uint8_t op, std::vector<uint8_t> data, uint32_t epoch) {
+  auto *job = new Control{op, std::move(data), epoch};
+  if (xQueueSend(controls, &job, 0) != pdTRUE) {
+    ESP_LOGE(TAG, "Control queue full op=%02x", op);
+    delete job;
   }
 }
 void Enqueue(uint8_t op, std::vector<uint8_t> data) {
-  auto *job = new Control{op, std::move(data)};
-  if (xQueueSend(controls, &job, 0) != pdTRUE)
-    delete job;
+  QueueControl(op, std::move(data), 0);
 }
-void SocketEvent(void *, esp_event_base_t, int32_t id, void *event) {
+void SocketEvent(void *context, esp_event_base_t, int32_t id, void *event) {
+  auto *connection = static_cast<SocketContext *>(context);
   auto *data = static_cast<esp_websocket_event_data_t *>(event);
+  uint32_t epoch;
+  {
+    std::lock_guard<std::mutex> guard(voice_mutex);
+    if (!socket_events_enabled)
+      return;
+    if (id == WEBSOCKET_EVENT_CONNECTED) {
+      connection->epoch = ++socket_epoch;
+      voice_session.Open(connection->epoch);
+      talk.Cancel();
+      phase =
+          Offline; // Server hello must establish the session before talking.
+      ws_up = true;
+    } else if (!connection->epoch || connection->epoch != socket_epoch.load()) {
+      return;
+    }
+    epoch = connection->epoch;
+    if (id == WEBSOCKET_EVENT_DISCONNECTED || id == WEBSOCKET_EVENT_ERROR) {
+      DisconnectVoice();
+      return;
+    }
+  }
   if (id == WEBSOCKET_EVENT_CONNECTED) {
-    // Connection task sends hello after this flag; server hello enables
-    // recording.
-    Enqueue(0xf1, {});
-  } else if (id == WEBSOCKET_EVENT_DISCONNECTED ||
-             id == WEBSOCKET_EVENT_ERROR) {
-    ws_up = false;
-    recording = false;
-    phase = Offline;
-    ending = true;
+    connection->fragment.clear();
+    QueueControl(0xf1, {}, epoch);
   } else if (id == WEBSOCKET_EVENT_DATA) {
-    static std::vector<uint8_t> fragment;
-    static int opcode = 0;
+    auto &fragment = connection->fragment;
+    auto &opcode = connection->opcode;
     if (data->op_code == 8 || data->op_code == 9 || data->op_code == 10)
       return;
     if (data->payload_offset == 0) {
@@ -252,7 +340,7 @@ void SocketEvent(void *, esp_event_base_t, int32_t id, void *event) {
     if (fragment.size() != static_cast<size_t>(data->payload_len))
       return;
     if (opcode == 1)
-      Enqueue(0xf0, std::move(fragment));
+      QueueControl(0xf0, std::move(fragment), epoch);
     else if (opcode == 2 && fragment.size() <= 2048 &&
              fragment.size() % 2 == 0 && phase == Speaking) {
       Pcm pcm{};
@@ -265,7 +353,105 @@ void SocketEvent(void *, esp_event_base_t, int32_t id, void *event) {
     }
   }
 }
-void Handle(uint8_t op, const std::vector<uint8_t> &data) {
+void HandleSocket(cJSON *json, uint32_t epoch) {
+  const auto kind = String(json, "type"), session = String(json, "session_id");
+  const int turn = Number(json, "turn", -1);
+  std::unique_lock<std::mutex> guard(voice_mutex);
+  if (!epoch || epoch != socket_epoch.load() || !ws_up)
+    return;
+  if (kind == "hello") {
+    if (!voice_session.Hello(epoch, session))
+      return;
+    phase = Idle;
+    guard.unlock();
+    NotifyEvent("connected", "");
+    return;
+  }
+  if (!voice_session.Matches(epoch, session))
+    return;
+  const bool current = voice_session.Accepts(epoch, session, turn, talk);
+  if (kind == "get_state" || kind == "apply") {
+    // The commit is serialized with Press/Cancel; no network I/O under this
+    // lock.
+    const bool okay = current && (kind == "get_state" ||
+                                  Apply(cJSON_GetObjectItem(json, "actions")));
+    auto *ack = cJSON_CreateObject();
+    cJSON_AddStringToObject(ack, "type", "ack");
+    cJSON_AddNumberToObject(ack, "id", Number(json, "id"));
+    cJSON_AddNumberToObject(ack, "turn", turn);
+    cJSON_AddStringToObject(ack, "session_id", session.c_str());
+    cJSON_AddBoolToObject(ack, "ok", okay);
+    if (current)
+      cJSON_AddItemToObject(ack, "state", Snapshot());
+    else
+      cJSON_AddStringToObject(ack, "error", "stale_turn");
+    guard.unlock();
+    SendJson(
+        ack,
+        epoch); // Recheck epoch inside socket_mutex, including negative ACKs.
+    return;
+  }
+  if (!current)
+    return;
+  const char *event_name = nullptr;
+  std::string event_text;
+  if (kind == "recording_stop") {
+    talk.ReleaseIf(turn);
+    phase = Thinking;
+  } else if (kind == "stt") {
+    talk.ReleaseIf(turn);
+    phase = Thinking;
+    event_name = "stt";
+    event_text = String(json, "text");
+  } else if (kind == "processing") {
+    event_name = "processing";
+    event_text = String(json, "message");
+  } else if (kind == "tts") {
+    const auto state = String(json, "state");
+    if (state == "start") {
+      talk.ReleaseIf(turn);
+      ending = false;
+      xQueueReset(playback);
+      phase = Speaking;
+    } else if (state == "stop") {
+      talk.ReleaseIf(turn);
+      ending = true;
+      if (phase != Speaking)
+        phase = Idle;
+    } else if (state == "sentence_start") {
+      event_name = "reply";
+      event_text = String(json, "text");
+    }
+  } else if (kind == "alert") {
+    talk.ReleaseIf(turn);
+    phase = Error;
+    event_name = "error";
+    event_text = String(json, "message");
+  }
+  if (event_name)
+    UpdateEvent(event_name, event_text);
+  guard.unlock();
+  if (event_name)
+    NotifyEvent(event_name, event_text, turn);
+}
+void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
+  if (op == 0xf4) {
+    uint16_t count = 12;
+    wifi_ap_record_t results[12]{};
+    if (esp_wifi_scan_get_ap_records(&count, results) != ESP_OK)
+      return;
+    auto *list = cJSON_CreateArray();
+    for (int i = 0; i < count; ++i) {
+      auto *ap = cJSON_CreateObject();
+      cJSON_AddStringToObject(ap, "s",
+                              reinterpret_cast<char *>(results[i].ssid));
+      cJSON_AddNumberToObject(ap, "r", results[i].rssi);
+      cJSON_AddNumberToObject(ap, "e", results[i].authmode != WIFI_AUTH_OPEN);
+      cJSON_AddItemToArray(list, ap);
+    }
+    BleJson(0x31, list);
+    return;
+  }
   if (op == 0xf2) {
     std::lock_guard<std::mutex> guard(config_mutex);
     local_authorized = false;
@@ -280,11 +466,9 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data) {
     return;
   }
   if (op == 0xf1) {
-    // ws_up permits sending but phase stays Offline until server confirms
-    // format.
-    ws_up = true;
     SendText("{\"type\":\"hello\",\"version\":1,\"audio_params\":{\"format\":"
-             "\"pcm\",\"sample_rate\":16000,\"channels\":1}}");
+             "\"pcm\",\"sample_rate\":16000,\"channels\":1}}",
+             epoch);
     return;
   }
   cJSON *json =
@@ -361,48 +545,7 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data) {
     return;
   }
   if (op == 0xf0 && json) {
-    const auto kind = String(json, "type");
-    if ((kind == "stt" || kind == "tts" || kind == "recording_stop" ||
-         kind == "alert") &&
-        Number(json, "turn", -1) != turn_id) {
-      cJSON_Delete(json);
-      return;
-    }
-    if (kind == "hello") {
-      phase = Idle;
-      Event("connected");
-    } else if (kind == "recording_stop") {
-      recording = false;
-      phase = Thinking;
-    } else if (kind == "stt") {
-      recording = false;
-      phase = Thinking;
-      Event("stt", String(json, "text"));
-    } else if (kind == "tts") {
-      const auto state = String(json, "state");
-      if (state == "start") {
-        recording = false;
-        ending = false;
-        xQueueReset(playback);
-        phase = Speaking;
-      } else if (state == "stop") {
-        recording = false;
-        ending = true;
-        if (phase != Speaking)
-          phase = Idle;
-      } else if (state == "sentence_start")
-        Event("reply", String(json, "text"));
-    } else if (kind == "get_state" || kind == "apply") {
-      bool okay =
-          kind == "get_state" || Apply(cJSON_GetObjectItem(json, "actions"));
-      auto *ack = cJSON_CreateObject();
-      cJSON_AddStringToObject(ack, "type", "ack");
-      cJSON_AddNumberToObject(ack, "id", Number(json, "id"));
-      cJSON_AddBoolToObject(ack, "ok", okay);
-      cJSON_AddItemToObject(ack, "state", Snapshot());
-      SendJson(ack);
-    } else if (kind == "alert")
-      Event("error", String(json, "message"));
+    HandleSocket(json, epoch);
   } else if (op == 0x3a) {
     Event("error", "服务入口由产品固件管理，无需填写口令");
   } else if (op == 0x32 && json) {
@@ -422,32 +565,22 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data) {
     Save("ai_config", Encode(json));
     ai_enabled = cJSON_IsTrue(cJSON_GetObjectItem(json, "enabled"));
     if (!ai_enabled) {
-      recording = false;
-      SendText("{\"type\":\"abort\"}");
+      std::lock_guard<std::mutex> guard(voice_mutex);
+      talk.Cancel();
       xQueueReset(playback);
       ending = true;
     }
     Event("ai_saved");
+  } else if (op == 0x34 && data.size() == 1 && data[0] < 6) {
+    requested_dial = data[0];
+    settings_dirty = true;
+    // telemetry.dial is changed by the UI task only after a successful flush.
   } else if (op == 0x15)
     report_dirty = true;
   else if (op == 0x30) {
     wifi_scan_config_t scan{};
     scan.show_hidden = false;
-    if (esp_wifi_scan_start(&scan, true) == ESP_OK) {
-      uint16_t count = 12;
-      wifi_ap_record_t results[12]{};
-      esp_wifi_scan_get_ap_records(&count, results);
-      auto *list = cJSON_CreateArray();
-      for (int i = 0; i < count; ++i) {
-        auto *ap = cJSON_CreateObject();
-        cJSON_AddStringToObject(ap, "s",
-                                reinterpret_cast<char *>(results[i].ssid));
-        cJSON_AddNumberToObject(ap, "r", results[i].rssi);
-        cJSON_AddNumberToObject(ap, "e", results[i].authmode != WIFI_AUTH_OPEN);
-        cJSON_AddItemToArray(list, ap);
-      }
-      BleJson(0x31, list);
-    }
+    esp_wifi_scan_start(&scan, false); // Never block voice RPC acknowledgments.
   } else {
     std::lock_guard<std::mutex> guard(state_mutex);
     if (op == 0x11 && data.size() == 4) {
@@ -481,7 +614,7 @@ void ControlTask(void *) {
   while (true) {
     Control *job = nullptr;
     if (xQueueReceive(controls, &job, portMAX_DELAY) == pdTRUE) {
-      Handle(job->op, job->data);
+      Handle(job->op, job->data, job->epoch);
       delete job;
     }
   }
@@ -546,13 +679,18 @@ void NetworkTask(void *) {
       }
       url.replace(0, 4, "ws");
       url += "/api/v1/hardware/voice";
+      {
+        std::lock_guard<std::mutex> guard(voice_mutex);
+        socket_events_enabled = false;
+        DisconnectVoice();
+      }
       std::lock_guard<std::mutex> guard(socket_mutex);
       if (socket_client) {
         esp_websocket_client_stop(socket_client);
         esp_websocket_client_destroy(socket_client);
         socket_client = nullptr;
       }
-      ws_up = false;
+      socket_context = {};
       esp_websocket_client_config_t cfg{};
       cfg.uri = url.c_str();
       cfg.headers = headers.c_str();
@@ -563,7 +701,11 @@ void NetworkTask(void *) {
       socket_client = esp_websocket_client_init(&cfg);
       if (socket_client) {
         esp_websocket_register_events(socket_client, WEBSOCKET_EVENT_ANY,
-                                      SocketEvent, nullptr);
+                                      SocketEvent, &socket_context);
+        {
+          std::lock_guard<std::mutex> guard(voice_mutex);
+          socket_events_enabled = true;
+        }
         esp_websocket_client_start(socket_client);
       }
     }
@@ -571,54 +713,112 @@ void NetworkTask(void *) {
   }
 }
 void CaptureTask(void *) {
-  auto *models = esp_srmodel_init("model");
-  const char *name =
-      models ? esp_srmodel_filter(models, ESP_WN_PREFIX, nullptr) : nullptr;
-  auto *wn = name ? esp_wn_handle_from_name(name) : nullptr;
-  auto *wake = wn ? wn->create(name, DET_MODE_95) : nullptr;
-  const int count = wake ? wn->get_samp_chunksize(wake) : kSamples;
-  if (count <= 0 || count > 4096) {
-    ESP_LOGE(TAG, "Invalid wake model chunk size");
-    vTaskDelete(nullptr);
-  }
-  std::vector<int16_t> pcm(count);
-  ESP_LOGI(TAG, "Wake model: %s; release button to stop manual recording",
-           name ? name : "unavailable - use button");
+  std::vector<int16_t> pcm(kSamples);
+  ESP_LOGI(TAG, "Touch hold-to-talk; release stops upload before listen.stop");
   int64_t started = 0;
+  size_t sent_bytes = 0;
+  uint32_t generation = 0, epoch = 0;
+  bool recording = false; // Sole owner of audio stream boundaries.
   while (true) {
-    if (audio.ReadPcm(pcm.data(), count) != ESP_OK) {
+    if (audio.ReadPcm(pcm.data(), kSamples) != ESP_OK) {
+      {
+        std::lock_guard<std::mutex> guard(voice_mutex);
+        talk.Cancel();
+        phase = Error;
+      }
       recording = false;
-      phase = Error;
+      SendText("{\"type\":\"abort\"}", epoch);
+      Event("error", "麦克风读取失败，请重新启动设备");
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
     level = ojoy::MeasureAudio(pcm.data(), pcm.size()).rms;
+    auto gesture = talk.Get();
+    if (spotlight::TalkRequest::Generation(gesture) != generation) {
+      generation = spotlight::TalkRequest::Generation(gesture);
+      epoch = socket_epoch.load();
+      SendText("{\"type\":\"abort\"}", epoch);
+      recording = false;
+      xQueueReset(playback);
+      ending = false;
+      gpio_set_level(ojoy::kAmp, 0);
+      if (!spotlight::TalkRequest::Held(gesture)) {
+        std::lock_guard<std::mutex> guard(voice_mutex);
+        if (talk.Get() == gesture && phase != Offline && phase != Error)
+          phase = Idle;
+      }
+    }
+    if (spotlight::TalkRequest::Held(gesture) && !recording &&
+        talk.AcceptsTurn(generation)) {
+      auto *start = cJSON_CreateObject();
+      cJSON_AddStringToObject(start, "type", "listen");
+      cJSON_AddStringToObject(start, "state", "start");
+      cJSON_AddStringToObject(start, "mode", "manual");
+      cJSON_AddNumberToObject(start, "turn", generation);
+      const auto text = Encode(start);
+      cJSON_Delete(start);
+      if (!SendText(text, epoch, generation)) {
+        talk.ReleaseIf(generation);
+        VoiceStatus(generation, Error, "error", "语音连接已中断，请稍后重试");
+        continue;
+      }
+      recording = true;
+      VoiceStatus(generation, Listening);
+      started = esp_timer_get_time();
+      sent_bytes = 0;
+    }
+    const auto current = talk.Get();
+    if (recording &&
+        (spotlight::TalkRequest::Generation(current) != generation ||
+         !spotlight::TalkRequest::Held(current) ||
+         esp_timer_get_time() - started >= 15000000)) {
+      talk.ReleaseIf(generation);
+      recording = false;
+      // No audio frame can be sent after this stop. Short accidental taps and
+      // cancelled/replaced gestures never trigger ASR.
+      if (!talk.AcceptsTurn(generation) || sent_bytes < 3200) {
+        SendText("{\"type\":\"abort\"}", epoch);
+        VoiceStatus(generation, Idle, "error", "按住麦克风说话，松手后发送");
+      } else if (SendText("{\"type\":\"listen\",\"state\":\"stop\"}", epoch,
+                          generation)) {
+        VoiceStatus(generation, Thinking, "processing", "正在识别");
+      } else {
+        VoiceStatus(generation, Error, "error", "录音发送失败，请重新说一次");
+      }
+      ESP_LOGI(TAG, "Voice turn=%u audio_bytes=%u", unsigned(generation),
+               unsigned(sent_bytes));
+    }
     if (recording) {
-      if (!started)
-        started = esp_timer_get_time();
+      bool failed = false;
       {
         std::lock_guard<std::mutex> guard(socket_mutex);
-        if (socket_client && ws_up &&
-            esp_websocket_client_send_bin(
-                socket_client, reinterpret_cast<const char *>(pcm.data()),
-                pcm.size() * 2, pdMS_TO_TICKS(200)) < 0) {
-          recording = false;
-          phase = Error;
+        const auto latest = talk.Get();
+        if (spotlight::TalkRequest::Generation(latest) == generation &&
+            spotlight::TalkRequest::Held(latest)) {
+          if (socket_client && ws_up && socket_epoch.load() == epoch &&
+              esp_websocket_client_send_bin(
+                  socket_client, reinterpret_cast<const char *>(pcm.data()),
+                  pcm.size() * 2, pdMS_TO_TICKS(200)) == int(pcm.size() * 2))
+            sent_bytes += pcm.size() * 2;
+          else
+            failed = true;
         }
       }
-      if (esp_timer_get_time() - started > 15000000)
-        StopRecording();
-    } else {
-      started = 0;
-      if (wake && ai_enabled && ws_up && phase == Idle &&
-          wn->detect(wake, pcm.data()) > 0)
-        StartRecording(false);
+      if (failed) {
+        talk.ReleaseIf(generation);
+        recording = false;
+        VoiceStatus(generation, Error, "error",
+                    "录音上传中断，请检查网络后重试");
+      }
     }
   }
 }
 void PlaybackTask(void *) {
   Pcm pcm{};
+  int applied_volume = -1;
   while (true) {
+    if (applied_volume != audio.volume.load() && audio.ApplyVolume() == ESP_OK)
+      applied_volume = audio.volume.load();
     if (xQueueReceive(playback, &pcm, pdMS_TO_TICKS(30)) == pdTRUE &&
         phase == Speaking) {
       gpio_set_level(ojoy::kAmp, 1);
@@ -648,7 +848,9 @@ void Report() {
                        uint8_t(snapshot.mask >> 8), uint8_t(snapshot.mask), 3});
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-test-0.3.1");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.4.0");
+  if (displayed_dial >= 0)
+    cJSON_AddNumberToObject(telemetry, "dial", displayed_dial);
   cJSON_AddBoolToObject(telemetry, "flk", false);
   cJSON_AddNumberToObject(telemetry, "caps", 1);
   cJSON_AddBoolToObject(telemetry, "test", true);
@@ -675,14 +877,19 @@ void Report() {
     const double x = ojoy::SignedLe16(motion), y = ojoy::SignedLe16(motion + 2),
                  z = ojoy::SignedLe16(motion + 4);
     cJSON_AddNumberToObject(telemetry, "roll", std::atan2(y, z) * 57.2957795);
+    roll = std::atan2(y, z) * 57.2957795;
+    pitch = std::atan2(-x, std::sqrt(y * y + z * z)) * 57.2957795;
     cJSON_AddNumberToObject(telemetry, "pitch",
                             std::atan2(-x, std::sqrt(y * y + z * z)) *
                                 57.2957795);
   }
   uint8_t soc[2]{};
   if (devices.Read(ojoy::kGaugeAddress, 0x2c, soc, 2) && soc[1] == 0 &&
-      soc[0] <= 100)
+      soc[0] <= 100) {
+    battery = soc[0];
     cJSON_AddNumberToObject(telemetry, "bat", soc[0]);
+  } else
+    battery = -1;
   BleJson(0x21, telemetry);
   auto *wifi = cJSON_CreateObject();
   cJSON_AddNumberToObject(wifi, "st", wifi_state);
@@ -692,6 +899,57 @@ void Report() {
   }
   BleJson(0x33, wifi);
 }
+void ReportTask(void *) {
+  int elapsed = 0;
+  while (true) {
+    if (++elapsed >= 20 || report_dirty.exchange(false)) {
+      Report();
+      elapsed = 0;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+void TouchAction(spotlight::UiAction action, int value) {
+  using A = spotlight::UiAction;
+  if (action == A::VoiceStart)
+    StartRecording(true);
+  else if (action == A::VoiceStop)
+    StopRecording();
+  else if (action == A::CancelVoice) {
+    std::lock_guard<std::mutex> guard(voice_mutex);
+    talk.Cancel();
+    phase = ws_up ? Idle : Offline;
+  } else if (action == A::Dial) {
+    requested_dial = std::clamp(value, 0, 5);
+    settings_dirty = true;
+  } else if (action == A::AllowPairing)
+    Enqueue(0xf3, {});
+  else if (action == A::Volume) {
+    audio.SetVolume(std::clamp(value, 0, 100));
+    settings_dirty = true;
+  } else if (action == A::Backlight) {
+    display_light = std::clamp(value, 5, 100);
+    settings_dirty = true;
+  } else {
+    std::lock_guard<std::mutex> guard(state_mutex);
+    if (action == A::Brightness)
+      lights.brightness = std::clamp(value, 0, 100);
+    else if (action == A::Mode) {
+      selected_mode = value;
+      uint8_t on = 0;
+      for (int i = 0; i < 8; ++i)
+        if ((lights.mask >> (i * 4)) & 7)
+          on |= 1 << i;
+      lights.Group(on, value);
+      settings_dirty = true;
+    } else if (action == A::GroupToggle && value >= 0 && value < 8) {
+      lights.Group(1 << value, ((lights.mask >> (value * 4)) & 7)
+                                   ? 0
+                                   : selected_mode.load());
+    }
+    report_dirty = true;
+  }
+}
 } // namespace
 
 extern "C" void app_main() {
@@ -700,6 +958,11 @@ extern "C" void app_main() {
   password = Load("password");
   server = identity::kServer;
   owner_id = Load("owner");
+  requested_dial = std::clamp(std::atoi(Load("dial", "0").c_str()), 0, 5);
+  display_light =
+      std::clamp(std::atoi(Load("backlight", "80").c_str()), 5, 100);
+  selected_mode = std::clamp(std::atoi(Load("mode", "1").c_str()), 1, 4);
+  audio.SetVolume(std::clamp(std::atoi(Load("volume", "45").c_str()), 0, 100));
   uint8_t mac[6];
   ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_STA));
   char id[18];
@@ -712,14 +975,10 @@ extern "C" void app_main() {
     pairing_until = esp_timer_get_time() + 300000000;
   gpio_set_direction(ojoy::kAmp, GPIO_MODE_OUTPUT);
   gpio_set_level(ojoy::kAmp, 0);
-  gpio_set_direction(ojoy::kButton, GPIO_MODE_INPUT);
-  gpio_set_pull_mode(ojoy::kButton, GPIO_FLOATING);
-  gpio_set_direction(ojoy::kBoot, GPIO_MODE_INPUT);
-  gpio_set_pull_mode(ojoy::kBoot, GPIO_PULLUP_ONLY);
   ESP_ERROR_CHECK(devices.Init());
   ESP_ERROR_CHECK(screen.Init());
   ESP_ERROR_CHECK(audio.Init(devices.main_bus()));
-  controls = xQueueCreate(8, sizeof(Control *));
+  controls = xQueueCreate(24, sizeof(Control *));
   playback = xQueueCreate(32, sizeof(Pcm));
   if (!controls || !playback)
     ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
@@ -747,78 +1006,75 @@ extern "C" void app_main() {
   task(NetworkTask, "network", 10240, 3);
   task(CaptureTask, "capture", 8192, 5);
   task(PlaybackTask, "playback", 4096, 5);
-  int last_button = gpio_get_level(ojoy::kButton), idle_button = last_button;
-  bool held = false;
-  bool pair_opened = false;
-  int64_t held_since = 0;
-  int64_t last_change = 0, next_report = 0, next_draw = 0;
-  ESP_LOGI(TAG,
-           "OJoy test board %s; configure Wi-Fi and server through App BLE. No "
-           "physical lamp/motor outputs.",
+  task(ReportTask, "telemetry", 6144, 3);
+  ESP_ERROR_CHECK(spotlight::InitUiPort(screen, devices) ? ESP_OK
+                                                         : ESP_ERR_NO_MEM);
+  spotlight::ProductUi ui;
+  ui.Init(TouchAction);
+  int last_backlight = -1;
+  int64_t settings_due = 0, dial_retry = 0;
+  ESP_LOGI(TAG, "Touch UI ready for %s; no physical lamp or motor outputs",
            device_id.c_str());
   while (true) {
     const auto now = esp_timer_get_time();
-    const auto touch = devices.Touch();
-    const bool touch_hold = touch.down && touch.x >= 100 && touch.x < 380 &&
-                            touch.y >= 300 && touch.y < 420;
-    int button = gpio_get_level(ojoy::kButton);
-    if (button != last_button) {
-      last_button = button;
-      last_change = now;
+    spotlight::UiState view;
+    view.phase = phase.load();
+    view.mic = level;
+    view.battery = battery;
+    view.dial = requested_dial;
+    view.volume = audio.volume;
+    view.backlight = display_light;
+    view.roll = roll;
+    view.pitch = pitch;
+    view.color = selected_mode;
+    view.wifi = wifi_up;
+    view.ble = OJoyBle::Connected();
+    view.activated = activated;
+    view.factory_ready = factory_ready;
+    view.voice = ws_up && phase != Offline;
+    view.pairing = now < pairing_until;
+    {
+      std::lock_guard<std::mutex> guard(state_mutex);
+      view.mask = lights.mask;
+      view.brightness = lights.brightness;
+      view.flash = lights.flash;
     }
-    bool down =
-        touch_hold || (button != idle_button && now - last_change > 40000);
-    if (down && !held)
-      StartRecording(true);
-    if (!down && held)
-      StopRecording();
-    held = down;
-    const bool pair_down = !gpio_get_level(ojoy::kBoot);
-    if (pair_down && !held_since)
-      held_since = now;
-    if (!pair_down) {
-      held_since = 0;
-      pair_opened = false;
+    {
+      std::lock_guard<std::mutex> guard(ui_mutex);
+      view.transcript = transcript;
+      view.reply = reply;
+      view.error = ui_error;
+      view.processing = processing;
     }
-    if (pair_down && !pair_opened && held_since && now - held_since > 3000000) {
-      pair_opened = true;
-      Enqueue(0xf3, {});
-    }
-    if (now >= next_report || report_dirty.exchange(false)) {
-      Report();
-      next_report = now + 1000000;
-    }
-    if (now >= next_draw && screen.ready()) {
-      screen.Clear(0);
-      screen.Text(96, 65, "SPOTLIGHT OJOY", 0x07ff, 3);
-      screen.Text(90, 110, "TEST BOARD / NO OUTPUT", 0xffe0, 2);
-      screen.Text(90, 155, wifi_up ? "WIFI CONNECTED" : "APP: SET WIFI", 0xffff,
-                  2);
-      const char *labels[] = {"SERVER OFFLINE", "READY / SAY HELLO",
-                              "LISTENING",      "THINKING",
-                              "SPEAKING",       "AUDIO ERROR"};
-      screen.Text(90, 200, labels[phase.load()], 0x07ff, 2);
-      char text[40];
-      std::snprintf(text, sizeof(text), "MIC RMS %d", level.load());
-      screen.Text(90, 240, text, 0x07e0, 2);
-      {
-        std::lock_guard<std::mutex> guard(state_mutex);
-        for (int group = 0; group < 8; ++group) {
-          const auto bits = (lights.mask >> (group * 4)) & 7;
-          uint16_t color = bits == 0 ? 0x2104 : (bits & 4 ? 0xfd20 : 0xffff);
-          if ((lights.flash & (1 << group)) && (now / 250000) % 2)
-            color = 0x2104;
-          screen.Rect(105 + group * 34, 273, 28, 16, color);
-        }
+    if (view.dial != displayed_dial && now >= dial_retry)
+      ui.Open(spotlight::UiPage::Home);
+    ui.Update(view);
+    spotlight::UiTick();
+    if (view.dial != displayed_dial && now >= dial_retry &&
+        ui.built_dial() == view.dial &&
+        ui.built_page() == spotlight::UiPage::Home) {
+      if (spotlight::RefreshUiNow()) {
+        displayed_dial = view.dial;
+        report_dirty = true;
+        ESP_LOGI(TAG, "Dial displayed: %d", view.dial);
+      } else {
+        Event("error", "屏幕更新失败，表盘尚未应用");
+        dial_retry = now + 2000000;
       }
-      screen.Rect(100, 300, 280, 90, held ? 0x03e0 : 0x19ad);
-      screen.Text(132, 335, "HOLD TO TALK", 0xffff, 3);
-      screen.Text(90, 410, "WAKE: NI HAO XIAO ZHI", 0x8410, 1);
-      screen.Text(105, 426, "BOOT 3S: ALLOW NEW PHONE", 0x8410, 1);
-      screen.Text(105, 440, device_id.c_str(), 0x8410, 1);
-      screen.Flush();
-      next_draw = now + 200000;
     }
-    vTaskDelay(pdMS_TO_TICKS(20));
+    if (last_backlight != display_light.load()) {
+      if (screen.Brightness(display_light * 255 / 100) == ESP_OK)
+        last_backlight = display_light;
+    }
+    if (settings_dirty.exchange(false))
+      settings_due = now + 1000000;
+    if (settings_due && now >= settings_due) {
+      Save("dial", std::to_string(requested_dial.load()));
+      Save("volume", std::to_string(audio.volume.load()));
+      Save("backlight", std::to_string(display_light.load()));
+      Save("mode", std::to_string(selected_mode.load()));
+      settings_due = 0;
+    }
+    vTaskDelay(pdMS_TO_TICKS(10));
   }
 }

@@ -14,6 +14,7 @@ import '../ble/protocol.dart';
 import '../i18n/strings.dart';
 import '../models/knob_models.dart';
 import '../models/binding_policy.dart';
+import '../models/dial_transfer.dart';
 import '../models/lamp.dart';
 import '../theme.dart';
 
@@ -143,6 +144,8 @@ class AppState extends ChangeNotifier {
       }
       return;
     }
+    _dialTransfer.cancel();
+    _clearHardwareVoice();
     demoMode = on;
     prefs.setBool('demo_mode', on);
     if (on) {
@@ -154,6 +157,7 @@ class AppState extends ChangeNotifier {
       conn = ConnState.disconnected;
       synced = false;
       campModuleDetected = false;
+      telemetry = const KnobTelemetry();
       wifiStatus = const WifiStatus();
       _toast(zh ? '已切回真实硬件模式' : 'Switched to real hardware mode');
     }
@@ -263,6 +267,12 @@ class AppState extends ChangeNotifier {
     if (demoMode) return;
     conn = c;
     if (c != ConnState.connected) {
+      if (pendingDialId != null) {
+        _dialTransfer.cancel();
+        _toast(s.dialDisconnected);
+      }
+      telemetry = const KnobTelemetry();
+      _clearHardwareVoice();
       _localNonce = '';
       cloudSetupStatus = zh ? '请连接设备' : 'Connect your device';
       hardwareVoiceOnline = false;
@@ -295,6 +305,11 @@ class AppState extends ChangeNotifier {
   CampState camp = const CampState();
   SensorConfig sensor = const SensorConfig();
   int selectedDialId = 0;
+  late final _dialTransfer = DialTransfer(
+    onChanged: notifyListeners,
+    onFinished: _onDialTransferFinished,
+  );
+  int? get pendingDialId => _dialTransfer.pendingDialId;
   bool wifiScanning = false;
   List<WifiNetwork> wifiScanResults = const [];
   WifiStatus wifiStatus = const WifiStatus();
@@ -308,6 +323,30 @@ class AppState extends ChangeNotifier {
   AiQuota aiQuota = const AiQuota();
   String lastVoiceTranscript = '';
   String lastVoiceReply = '';
+  String voiceProcessingText = '';
+  String voiceErrorText = '';
+  int? _hardwareVoiceTurn;
+  String get voiceDisplayText => lastVoiceReply.isNotEmpty
+      ? lastVoiceReply
+      : voiceErrorText.isNotEmpty ? voiceErrorText : voiceProcessingText;
+
+  void _clearHardwareVoice() {
+    _hardwareVoiceTurn = null;
+    voiceProcessingText = '';
+    voiceErrorText = '';
+    lastVoiceTranscript = '';
+    lastVoiceReply = '';
+  }
+
+  // Device text is plain UI text, bounded and stripped of control characters.
+  static String? _voiceEventText(Object? value) {
+    if (value is! String) return null;
+    final clean = value.replaceAll(
+      RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'),
+      '',
+    ).trim();
+    return String.fromCharCodes(clean.runes.take(512));
+  }
 
   static const _vault = FlutterSecureStorage();
   String cloudSetupStatus = '请连接设备';
@@ -346,7 +385,7 @@ class AppState extends ChangeNotifier {
         _credentialExpires = (data['expires_at'] as num?)?.toInt() ?? 0;
       }
     } catch (_) {
-      cloudSetupStatus = zh ? '需要重新验证，请长按配对键 3 秒（OJoy 为 BOOT）' : 'Hold the pairing button (BOOT on OJoy) for 3 seconds to verify again';
+      cloudSetupStatus = s.allowNewPhoneHint;
     }
   }
 
@@ -466,23 +505,62 @@ class AppState extends ChangeNotifier {
 
   // ---- 设备 Notify 消息分发 ----
   void onDeviceMessage(int op, List<int> payload) {
-    if (demoMode) return;
+    if (demoMode || _disposed) return;
+    if (op == Protocol.opTelemetry && conn != ConnState.connected) return;
     if (op == Protocol.opVoiceEvent) {
       try {
         final event = jsonDecode(utf8.decode(payload));
         if (event is! Map<String, dynamic>) return;
-        final text = event['text'] as String? ?? '';
-        if (event['event'] == 'stt') lastVoiceTranscript = text;
-        if (event['event'] == 'reply') lastVoiceReply = text;
+        final text = _voiceEventText(event['text']);
+        final kind = event['event'];
+        if (kind == 'processing' || kind == 'stt' ||
+            kind == 'reply' || kind == 'error') {
+          if (text == null) return;
+          final turn = event['turn'];
+          if (turn != null && (turn is! int || turn < 0)) return;
+          if (turn is int) {
+            if (_hardwareVoiceTurn != null && turn < _hardwareVoiceTurn!) return;
+            if (turn != _hardwareVoiceTurn) {
+              _clearHardwareVoice();
+              _hardwareVoiceTurn = turn;
+            }
+          } else if (_hardwareVoiceTurn == null &&
+              (kind == 'stt' || (kind == 'processing' &&
+                  (event['stage'] == 'asr' || text == '正在识别')))) {
+            // Older firmware: only STT / initial ASR starts a fresh context.
+            _clearHardwareVoice();
+          }
+        }
+        if (event['event'] == 'processing') {
+          if (text == null) return;
+          voiceErrorText = '';
+          voiceProcessingText = text.isEmpty ? s.voiceProcessing : text;
+          _toast(voiceProcessingText);
+        } else if (event['event'] == 'stt') {
+          if (text == null) return;
+          lastVoiceTranscript = text;
+          voiceErrorText = '';
+          voiceProcessingText = s.voiceProcessing;
+          _toast(voiceProcessingText);
+        } else if (event['event'] == 'reply') {
+          if (text == null) return;
+          voiceProcessingText = '';
+          voiceErrorText = '';
+          lastVoiceReply = text;
+          _toast(text);
+        }
         if (event['event'] == 'binding_proof') {
           unawaited(_completeBinding(event));
         }
         if (event['event'] == 'pairing_required') {
           _toast(
-            zh ? '请长按配对键 3 秒（OJoy 为 BOOT），允许此手机绑定' : 'Hold the pairing button (BOOT on OJoy) for 3 seconds to allow binding',
+            s.allowNewPhoneHint,
           );
         } else if (event['event'] == 'error') {
-          _toast(text);
+          if (text == null) return;
+          voiceProcessingText = '';
+          voiceErrorText = text.isEmpty ? s.voiceDeviceError : text;
+          _toast(voiceErrorText);
         }
         notifyListeners();
       } catch (_) {}
@@ -544,7 +622,10 @@ class AppState extends ChangeNotifier {
         if (t.parked != null) {
           camp = camp.copyWith(parked: t.parked);
         }
-        if (t.dialId != null) selectedDialId = t.dialId!;
+        // Telemetry updates the device's display, never the user's preview.
+        if (t.dialId != null && conn == ConnState.connected) {
+          _dialTransfer.acknowledge(t.dialId!);
+        }
         sensor = sensor.copyWith(
           currentLux: t.lux,
           isNight: t.night,
@@ -841,17 +922,42 @@ class AppState extends ChangeNotifier {
 
   // ---- 表盘切换 ----
   void previewDial(int id) {
+    if (!kDialThemes.any((d) => d.id == id)) return;
     selectedDialId = id;
     notifyListeners();
   }
 
   void pushDialToKnob(int id) {
+    if (_disposed || !kDialThemes.any((d) => d.id == id)) return;
+    if (pendingDialId != null) return;
+    if (!demoMode &&
+        (!isConnected || ble?.isConnected != true || ble?.notifyReady != true)) {
+      _toast(s.dialConnectFirst);
+      return;
+    }
     selectedDialId = id;
-    telemetry = telemetry.copyWith(activeDialId: id);
-    notifyListeners();
-    if (!demoMode) ble?.send(Protocol.setDial(id));
+    if (demoMode) {
+      telemetry = telemetry.copyWith(activeDialId: id);
+      _toast(zh ? '已切换演示表盘' : 'Demo dial changed');
+      notifyListeners();
+      return;
+    }
+    _toast(s.dialWaiting);
+    _dialTransfer.start(
+      id,
+      () => ble!.send(Protocol.setDial(id), reportErrors: true),
+    );
+  }
+
+  void _onDialTransferFinished(int id, DialTransferResult result) {
     final d = kDialThemes.firstWhere((e) => e.id == id);
-    _toast(zh ? '已切换旋钮表盘：${d.nameZh}' : 'Knob dial set: ${d.nameEn}');
+    _toast(switch (result) {
+      DialTransferResult.confirmed => zh
+          ? '旋钮已显示表盘：${d.nameZh}'
+          : 'Knob is displaying: ${d.nameEn}',
+      DialTransferResult.timedOut => s.dialTimedOut,
+      DialTransferResult.sendFailed => s.dialSendFailed,
+    });
   }
 
   // ---- Wi-Fi 配网 ----
@@ -1251,6 +1357,8 @@ class AppState extends ChangeNotifier {
     String reply,
   ) {
     lastVoiceTranscript = phrase;
+    voiceProcessingText = '';
+    voiceErrorText = '';
     lastVoiceReply = reply;
     lightAction();
     aiQuota = aiQuota.copyWith(
@@ -1266,6 +1374,9 @@ class AppState extends ChangeNotifier {
     final text = rawText.trim();
     if (text.isEmpty || voiceBusy) return;
     unawaited(stopSpeech());
+    voiceProcessingText = '';
+    voiceErrorText = '';
+    lastVoiceReply = '';
     lastVoiceTranscript = '“$text”';
     voiceBusy = true;
     notifyListeners();
@@ -1303,8 +1414,8 @@ class AppState extends ChangeNotifier {
       } else {
         applySection(kSectionMain, GroupAct.white);
         lastVoiceReply = zh
-            ? '收到（演示模式），已为您点亮主灯白光，当前电瓶 ${telemetry.vehicleVolts.toStringAsFixed(1)}V。'
-            : 'Demo reply: main spotlights on. Battery ${telemetry.vehicleVolts.toStringAsFixed(1)}V.';
+            ? '收到（演示模式），已为您点亮主灯白光，当前电瓶 ${telemetry.vehicleVolts?.toStringAsFixed(1) ?? '--'}V。'
+            : 'Demo reply: main spotlights on. Battery ${telemetry.vehicleVolts?.toStringAsFixed(1) ?? '--'}V.';
       }
       aiQuota = aiQuota.copyWith(
         todayUsed: (aiQuota.todayUsed + 1).clamp(0, aiQuota.todayLimit),
@@ -1431,6 +1542,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _dialTransfer.cancel();
     _speechGeneration++;
     _stopDemoSimulation();
     _audioCompleted?.cancel();

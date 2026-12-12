@@ -6,6 +6,7 @@ import math
 import struct
 import wave
 import unittest
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -16,13 +17,25 @@ from app.routers import hardware_voice as hw
 from app.schemas import VoiceAction
 from app.services.hardware_audio import encode_reply, rms
 from app.services import hardware_audio
+from app.services import ai_agent
+from app import database
 
 TOKEN = "hardware-test-token-123456"
 HELLO = {"type":"hello", "version":1,"audio_params":{"format":"pcm","sample_rate":16000,"channels":1}}
 HEADERS = {"Authorization":"Bearer "+TOKEN,"Device-Id":"02:11:22:33:44:55"}
 
+def receive_event(socket):
+    while True:
+        event = socket.receive_json()
+        if event.get('type') != 'processing':
+            return event
+
 class HardwareTests(unittest.TestCase):
     def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = patch.object(database, 'settings', replace(database.settings,
+            db_path=self.temp.name + '/hardware.db', firmware_dir=self.temp.name + '/firmware'))
+        self.database.start()
         self.settings = patch.object(hw,"settings",replace(hw.settings,api_access_token=TOKEN,enable_test_access=True))
         self.settings.start()
         self.client = TestClient(app)
@@ -31,6 +44,8 @@ class HardwareTests(unittest.TestCase):
     def tearDown(self):
         self.client.__exit__(None,None,None)
         self.settings.stop()
+        self.database.stop()
+        self.temp.cleanup()
 
     def test_unauthorized_and_invalid_identity(self):
         for headers in ({}, {**HEADERS,"Authorization":"Bearer wrong"}, {**HEADERS,"Device-Id":"UNBOUND"}):
@@ -50,8 +65,8 @@ class HardwareTests(unittest.TestCase):
                     socket.send_bytes(struct.pack('<'+'h'*320, *([2000,-2000]*160)))
                 socket.send_json({'type':'listen','state':'stop'})
                 self.assertEqual(socket.receive_json()['type'], 'recording_stop')
-                self.assertEqual(socket.receive_json()['state'], 'stop')
-                alert = socket.receive_json()
+                self.assertEqual(receive_event(socket)['state'], 'stop')
+                alert = receive_event(socket)
                 self.assertEqual(alert['type'], 'alert')
                 self.assertIn('av', alert['message'])
             recognize.assert_not_awaited()
@@ -82,13 +97,13 @@ class HardwareTests(unittest.TestCase):
                 for _ in range(10): socket.send_bytes(struct.pack('<'+'h'*320,*([2000,-2000]*160)))
                 socket.send_json({'type':'listen','state':'stop'})
                 self.assertEqual(socket.receive_json()['type'],'recording_stop')
-                self.assertEqual(socket.receive_json()['text'],'打开顶灯')
-                query=socket.receive_json(); self.assertEqual(query['type'],'get_state')
+                self.assertEqual(receive_event(socket)['text'],'打开顶灯')
+                query=receive_event(socket); self.assertEqual(query['type'],'get_state')
                 socket.send_json({'type':'ack','id':query['id'],'ok':True,'state':{}})
-                action=socket.receive_json(); self.assertEqual(action['actions'][0]['groups'],8)
+                action=receive_event(socket); self.assertEqual(action['actions'][0]['groups'],8)
                 socket.send_json({'type':'ack','id':action['id'],'ok':True,'state':{}})
-                self.assertEqual(socket.receive_json()['state'],'start')
-                self.assertEqual(socket.receive_json()['text'],'顶灯已打开')
+                self.assertEqual(receive_event(socket)['text'],'顶灯已打开')
+                self.assertEqual(receive_event(socket)['state'],'start')
                 self.assertEqual(len(socket.receive_bytes()),640)
                 self.assertEqual(socket.receive_json()['state'],'stop')
 
@@ -102,5 +117,90 @@ class HardwareTests(unittest.TestCase):
         chunks=encode_reply(output.getvalue())
         self.assertEqual(sum(map(len,chunks)),32000)
         self.assertTrue(all(len(chunk)<=640 and len(chunk)%2==0 for chunk in chunks))
+
+class TurnTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.ws = SimpleNamespace(send_json=AsyncMock(), send_bytes=AsyncMock())
+        self.session = hw.Session(self.ws, HEADERS['Device-Id'])
+        self.session.turn_id = 5
+
+    def events(self):
+        return [call.args[0] for call in self.ws.send_json.await_args_list]
+
+    async def test_billing_error_stage_and_turn_without_fake_stt(self):
+        with patch.object(hw, 'require_audio_decoder'), patch.object(hw, 'recognize',
+            new=AsyncMock(side_effect=hardware_audio.AsrError(503, 'asr_billing', '语音识别服务欠费'))), \
+            patch.object(hw, 'voice_chat', new_callable=AsyncMock) as chat:
+            await self.session.turn(b'\x01\x00' * 3200)
+        events = self.events()
+        self.assertTrue(all(e['turn'] == 5 for e in events))
+        self.assertTrue(any(e.get('type') == 'processing' and e['stage'] == 'asr' for e in events))
+        self.assertFalse(any(e.get('type') == 'stt' for e in events))
+        self.assertEqual((events[-1]['code'], events[-1]['stage']), ('asr_billing', 'asr'))
+        chat.assert_not_awaited()
+
+    async def test_hardware_ack_timeout_is_distinct_from_asr(self):
+        with patch.object(hw, 'require_audio_decoder'), patch.object(hw, 'recognize', new=AsyncMock(return_value='打开顶灯')), \
+             patch.object(hw, 'RPC_TIMEOUT_SEC', .01), patch.object(hw, 'voice_chat', new_callable=AsyncMock) as chat:
+            await self.session.turn(b'\x01\x00' * 3200)
+        self.assertEqual(self.events()[-1]['code'], 'hardware_ack_timeout')
+        self.assertEqual(self.events()[-1]['stage'], 'device_state')
+        self.assertEqual(self.session.pending, {})
+        chat.assert_not_awaited()
+
+    async def test_nack_never_claims_success_or_starts_tts(self):
+        result = SimpleNamespace(reply='顶灯已打开', actions=[VoiceAction(type='group_set', groups=8, act=1)])
+        with patch.object(hw, 'require_audio_decoder'), patch.object(hw, 'recognize', new=AsyncMock(return_value='打开顶灯')), \
+             patch.object(self.session, 'rpc', new=AsyncMock(side_effect=[{}, hw.HardwareAckError()])), \
+             patch.object(hw, 'voice_chat', new=AsyncMock(return_value=result)), \
+             patch.object(hw, 'synthesize', new_callable=AsyncMock) as synth:
+            await self.session.turn(b'\x01\x00' * 3200)
+        self.assertEqual(self.events()[-1]['code'], 'hardware_ack_rejected')
+        self.assertFalse(any(e.get('state') == 'sentence_start' for e in self.events()))
+        synth.assert_not_awaited()
+
+    async def test_new_turn_cancels_old_asr_and_ignores_late_pcm(self):
+        entered = asyncio.Event()
+        async def recognize(pcm):
+            entered.set()
+            await asyncio.Event().wait()
+        with patch.object(hw, 'require_audio_decoder'), patch.object(hw, 'recognize', side_effect=recognize):
+            self.session.job = asyncio.create_task(self.session.turn(b'\x01\x00' * 3200))
+            await entered.wait()
+            await self.session.handle({'text': json.dumps({'type': 'listen', 'state': 'start', 'turn': 6, 'mode': 'manual'})})
+            self.assertIsNone(self.session.job)
+            self.assertEqual(self.session.turn_id, 6)
+            self.session.listening = False
+            await self.session.handle({'bytes': b'\x01\x00' * 320})
+            self.assertEqual(self.session.pcm, b'')
+        self.assertFalse(any(e.get('type') == 'stt' for e in self.events()))
+
+
+class FastCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_closed_grammar_and_local_path_with_cloud_enabled(self):
+        for text in ('打开顶灯', '请打开顶灯白光', '关闭A柱直射', '关掉它', '再暗一点', '把亮度调到50%'):
+            self.assertTrue(ai_agent.is_fast_light_command(text), text)
+        for text in ('不要打开顶灯', '打开顶灯好吗', '顶灯是什么', '打开顶灯和左侧灯', '如果下雨就打开顶灯'):
+            self.assertFalse(ai_agent.is_fast_light_command(text), text)
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(database, 'settings', replace(database.settings, db_path=temp+'/test.db', firmware_dir=temp+'/fw')), \
+             patch.object(ai_agent, 'settings', replace(ai_agent.settings, llm_api_key='test-only')), \
+             patch.object(ai_agent, '_call_llm', new_callable=AsyncMock) as llm:
+            database.init_db()
+            with database.get_conn() as conn:
+                device = database.ensure_device(conn, 'FAST-TEST')
+                reply, actions, mode = await ai_agent.run_voice_agent(conn, device, [], '打开顶灯', False, {}, hardware=True)
+                self.assertEqual(mode, 'local_fast')
+                self.assertEqual((actions[0].groups, actions[0].act), (8, 1))
+            llm.assert_not_awaited()
+
+    async def test_failed_ambiguous_chat_never_falls_into_local_light_control(self):
+        with patch.object(ai_agent, 'settings', replace(ai_agent.settings, llm_api_key='test-only')), \
+             patch.object(ai_agent, '_call_llm', new=AsyncMock(side_effect=TimeoutError)):
+            with self.assertRaises(hw.HTTPException) as caught:
+                await ai_agent.run_voice_agent(None, {'role_id': 'pro', 'memory_enabled': False}, [],
+                    '不要打开顶灯', False, {}, hardware=True)
+            self.assertEqual(caught.exception.status_code, 504)
+
 
 if __name__=='__main__': unittest.main()

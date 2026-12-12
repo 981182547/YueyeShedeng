@@ -10,9 +10,9 @@ class DialPreview extends StatelessWidget {
   final double size;
   final int activeGroup; // 1~8
   final int litMask; // 8-bit 组亮灭状态
-  final double rollDeg;
-  final double pitchDeg;
-  final double batteryVolts;
+  final double? rollDeg;
+  final double? pitchDeg;
+  final double? batteryVolts;
   final int brightness;
   final bool strobeFx;
   final bool showBezel;
@@ -24,9 +24,9 @@ class DialPreview extends StatelessWidget {
     required this.size,
     this.activeGroup = 1,
     this.litMask = 0x0F,
-    this.rollDeg = 4.2,
-    this.pitchDeg = 7.5,
-    this.batteryVolts = 12.6,
+    this.rollDeg,
+    this.pitchDeg,
+    this.batteryVolts,
     this.brightness = 85,
     this.strobeFx = false,
     this.showBezel = true,
@@ -60,9 +60,9 @@ class _DialPainter extends CustomPainter {
   final DialStyle style;
   final int activeGroup;
   final int litMask;
-  final double rollDeg;
-  final double pitchDeg;
-  final double batteryVolts;
+  final double? rollDeg;
+  final double? pitchDeg;
+  final double? batteryVolts;
   final int brightness;
   final bool strobeFx;
   final bool showBezel;
@@ -231,15 +231,19 @@ class _DialPainter extends CustomPainter {
     );
     canvas.save();
     canvas.translate(c.dx, c.dy);
-    canvas.rotate(rollDeg * math.pi / 180);
+    canvas.rotate((rollDeg ?? 0) * math.pi / 180);
     // 倾斜地平线
-    canvas.drawLine(
-      Offset(-r * 0.36, r * 0.08),
-      Offset(r * 0.36, r * 0.08),
-      Paint()
-        ..color = rollDeg.abs() > 20 ? const Color(0xFFFF3B30) : const Color(0xFF38BDF8)
-        ..strokeWidth = 2,
-    );
+    if (rollDeg != null) {
+      canvas.drawLine(
+        Offset(-r * 0.36, r * 0.08),
+        Offset(r * 0.36, r * 0.08),
+        Paint()
+          ..color = rollDeg!.abs() > 20
+              ? const Color(0xFFFF3B30)
+              : const Color(0xFF38BDF8)
+          ..strokeWidth = 2,
+      );
+    }
     // 简化红色越野车轮廓
     final carPaint = Paint()..color = const Color(0xFFFF3B30);
     canvas.drawRRect(
@@ -262,11 +266,11 @@ class _DialPainter extends CustomPainter {
     canvas.drawCircle(Offset(r * 0.12, r * 0.06), r * 0.045, wheel);
     canvas.restore();
 
-    _text(canvas, '${batteryVolts.toStringAsFixed(1)}V', Offset(c.dx, c.dy - r * 0.68),
+    _text(canvas, batteryVolts == null ? '--' : '${batteryVolts!.toStringAsFixed(1)}V', Offset(c.dx, c.dy - r * 0.68),
         r * 0.12, const Color(0xFF34D399), bold: true);
-    _text(canvas, 'R ${rollDeg.toStringAsFixed(0)}°', Offset(c.dx - r * 0.57, c.dy),
+    _text(canvas, 'R ${rollDeg?.toStringAsFixed(0) ?? '--'}°', Offset(c.dx - r * 0.57, c.dy),
         r * 0.11, Colors.white, bold: true);
-    _text(canvas, 'P ${pitchDeg.toStringAsFixed(0)}°', Offset(c.dx + r * 0.57, c.dy),
+    _text(canvas, 'P ${pitchDeg?.toStringAsFixed(0) ?? '--'}°', Offset(c.dx + r * 0.57, c.dy),
         r * 0.11, Colors.white, bold: true);
     _text(canvas, 'CH 0$activeGroup · $brightness%', Offset(c.dx, c.dy + r * 0.64),
         r * 0.11, Colors.white70, bold: true);
@@ -453,7 +457,7 @@ class _DialPainter extends CustomPainter {
     );
     _text(canvas, '20:45', Offset(c.dx, c.dy - r * 0.12), r * 0.29,
         Colors.white, bold: true);
-    _text(canvas, '18°C · ${batteryVolts.toStringAsFixed(1)}V', Offset(c.dx, c.dy + r * 0.18),
+    _text(canvas, '18°C · ${batteryVolts == null ? '--' : '${batteryVolts!.toStringAsFixed(1)}V'}', Offset(c.dx, c.dy + r * 0.18),
         r * 0.11, const Color(0xFFC4B5FD), bold: true);
     _text(canvas, 'G$activeGroup', Offset(c.dx, c.dy + r * 0.44),
         r * 0.12, Colors.white70, bold: true);

@@ -33,6 +33,20 @@ class ConfigTests(unittest.TestCase):
 
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hardware_disables_thinking_keeps_model_and_bounds_reply(self):
+        seen = []
+        def upstream(request):
+            seen.append(json.loads(request.content))
+            return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': '您好'}}]})
+        with patch.object(ai_agent, 'settings', replace(settings, llm_api_key='test-only', llm_model='qwen4-max',
+            llm_stream=False, llm_enable_thinking=True)), patch.object(ai_agent.httpx, 'AsyncClient',
+            side_effect=lambda **kw: HTTP_CLIENT(transport=httpx.MockTransport(upstream), **kw)):
+            await ai_agent._call_llm('test', [], '你好', False, hardware=True)
+        self.assertEqual(seen[0]['model'], 'qwen4-max')
+        self.assertIs(seen[0]['enable_thinking'], False)
+        self.assertLessEqual(seen[0]['max_tokens'], 128)
+        self.assertNotIn('extra_body', seen[0])
+
     async def invoke(self, response, *, stream=True, camp=False, timeout=2):
         def upstream(request):
             body = json.loads(request.content)

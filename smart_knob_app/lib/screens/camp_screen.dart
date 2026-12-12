@@ -22,8 +22,8 @@ class CampScreen extends StatelessWidget {
     final zh = state.zh;
     final camp = state.camp;
     final tel = state.telemetry;
-    final tiltMax = math.max(tel.rollDeg.abs(), tel.pitchDeg.abs());
-    final levelOk = tiltMax <= 8.0;
+    final tiltMax = math.max(tel.rollDeg?.abs() ?? 0, tel.pitchDeg?.abs() ?? 0);
+    final levelOk = tel.hasAttitude && tiltMax <= 8.0;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
@@ -131,13 +131,13 @@ class CampScreen extends StatelessWidget {
                   Icon(
                     Icons.battery_charging_full_rounded,
                     size: 16,
-                    color: tel.lowMotorBattery
+                    color: tel.vehicleVolts == null ? AppColors.textLo : tel.lowMotorBattery
                         ? AppColors.amber
                         : AppColors.online,
                   ),
                   const SizedBox(width: 4),
                   Text(
-                    '${tel.vehicleVolts.toStringAsFixed(1)}V',
+                    tel.vehicleVolts == null ? '--' : '${tel.vehicleVolts!.toStringAsFixed(1)}V',
                     style: TextStyle(
                       color: tel.lowMotorBattery
                           ? AppColors.amber
@@ -217,7 +217,7 @@ class CampScreen extends StatelessWidget {
             color: AppColors.surface,
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: levelOk
+                      color: !tel.hasAttitude ? AppColors.border : levelOk
                   ? AppColors.border
                   : AppColors.amber.withValues(alpha: 0.55),
             ),
@@ -277,10 +277,10 @@ class CampScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${s.rollLabel} ${tel.rollDeg >= 0 ? '+' : ''}${tel.rollDeg.toStringAsFixed(1)}°   ·   '
-                      '${s.pitchLabel} ${tel.pitchDeg >= 0 ? '+' : ''}${tel.pitchDeg.toStringAsFixed(1)}°',
+                      '${s.rollLabel} ${tel.rollDeg?.toStringAsFixed(1) ?? '--'}°   ·   '
+                      '${s.pitchLabel} ${tel.pitchDeg?.toStringAsFixed(1) ?? '--'}°',
                       style: TextStyle(
-                        color: levelOk ? AppColors.online : AppColors.amber,
+                        color: !tel.hasAttitude ? AppColors.textLo : levelOk ? AppColors.online : AppColors.amber,
                         fontSize: 12.5,
                         fontWeight: FontWeight.w800,
                         fontFeatures: const [FontFeature.tabularFigures()],
@@ -288,7 +288,7 @@ class CampScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      levelOk ? s.campLevelOk : s.campLevelWarn,
+                      !tel.hasAttitude ? s.attitudeWaiting : levelOk ? s.campLevelOk : s.campLevelWarn,
                       style: const TextStyle(
                         color: AppColors.textLo,
                         fontSize: 11,
@@ -666,8 +666,8 @@ class _QuickLightBtn extends StatelessWidget {
 }
 
 class _BubbleLevelPainter extends CustomPainter {
-  final double rollDeg;
-  final double pitchDeg;
+  final double? rollDeg;
+  final double? pitchDeg;
   final bool ok;
 
   _BubbleLevelPainter({
@@ -691,8 +691,9 @@ class _BubbleLevelPainter extends CustomPainter {
     canvas.drawLine(Offset(c.dx, c.dy - r), Offset(c.dx, c.dy + r), ringPaint);
 
     // 20° 满量程偏移
-    final dx = (rollDeg / 20.0).clamp(-1.0, 1.0) * (r * 0.72);
-    final dy = (-pitchDeg / 20.0).clamp(-1.0, 1.0) * (r * 0.72);
+    if (rollDeg == null || pitchDeg == null) return;
+    final dx = (rollDeg! / 20.0).clamp(-1.0, 1.0) * (r * 0.72);
+    final dy = (-pitchDeg! / 20.0).clamp(-1.0, 1.0) * (r * 0.72);
     final bubblePos = Offset(c.dx + dx, c.dy + dy);
     final col = ok ? AppColors.online : AppColors.amber;
     canvas.drawCircle(

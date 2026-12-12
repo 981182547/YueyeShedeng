@@ -291,7 +291,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   ),
                 ],
               ),
-              if (state.lastVoiceTranscript.isNotEmpty) ...[
+              if (state.lastVoiceTranscript.isNotEmpty || state.voiceDisplayText.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Container(
                   width: double.infinity,
@@ -304,7 +304,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      if (state.lastVoiceTranscript.isNotEmpty) Text(
                         state.lastVoiceTranscript,
                         style: const TextStyle(
                           color: AppColors.textLo,
@@ -315,23 +315,35 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(
-                            Icons.auto_awesome,
+                          Icon(
+                            state.lastVoiceReply.isNotEmpty
+                                ? Icons.auto_awesome
+                                : state.voiceProcessingText.isNotEmpty
+                                ? Icons.hourglass_top_rounded
+                                : state.voiceErrorText.isNotEmpty
+                                    ? Icons.error_outline_rounded
+                                    : Icons.auto_awesome,
                             size: 14,
-                            color: AppColors.cyan,
+                            color: state.voiceErrorText.isNotEmpty && state.lastVoiceReply.isEmpty
+                                ? AppColors.amber : AppColors.cyan,
                           ),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              state.lastVoiceReply,
-                              style: const TextStyle(
-                                color: AppColors.textHi,
+                              state.voiceDisplayText,
+                              maxLines: 6,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: state.voiceErrorText.isNotEmpty && state.lastVoiceReply.isEmpty
+                                    ? AppColors.amber : AppColors.textHi,
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
                           if (state.lastVoiceReply.isNotEmpty &&
+                              state.voiceProcessingText.isEmpty &&
+                              state.voiceErrorText.isEmpty &&
                               !state.voiceBusy)
                             IconButton(
                               tooltip: state.speakingReply
@@ -356,6 +368,22 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                             ),
                         ],
                       ),
+                      if (state.lastVoiceReply.isNotEmpty &&
+                          (state.voiceProcessingText.isNotEmpty ||
+                              state.voiceErrorText.isNotEmpty)) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          state.voiceErrorText.isNotEmpty
+                              ? state.voiceErrorText : state.voiceProcessingText,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: state.voiceErrorText.isNotEmpty
+                                ? AppColors.amber : AppColors.textLo,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

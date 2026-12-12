@@ -49,7 +49,12 @@ jobs:
         run: flutter analyze --no-fatal-infos
 
       - name: 绑定中断恢复检查
-        run: dart run tool/test_binding_policy.dart
+        run: |
+          dart run tool/test_binding_policy.dart
+          dart run tool/test_dial_transfer.dart
+
+      - name: 状态与表盘确认回归检查
+        run: flutter test
 
       - name: 编译分 ABI APK
         shell: bash

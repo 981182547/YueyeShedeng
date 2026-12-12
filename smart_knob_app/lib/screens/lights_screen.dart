@@ -45,7 +45,7 @@ class LightsScreen extends StatelessWidget {
                 _AlertBanner(
                   icon: Icons.battery_alert_rounded,
                   color: AppColors.amber,
-                  title: '${tel.vehicleVolts.toStringAsFixed(1)}V',
+                  title: '${tel.vehicleVolts!.toStringAsFixed(1)}V',
                   detail: s.lowVoltWarn,
                 ),
                 const SizedBox(height: 8),
@@ -98,16 +98,16 @@ class LightsScreen extends StatelessWidget {
                           vertical: 2.5,
                         ),
                         decoration: BoxDecoration(
-                          color: (tel.lowVehicleBattery
+                          color: (tel.vehicleVolts == null ? AppColors.textLo : tel.lowVehicleBattery
                                   ? AppColors.amber
                                   : AppColors.online)
                               .withValues(alpha: 0.14),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          '${tel.vehicleVolts.toStringAsFixed(1)}V',
+                          tel.vehicleVolts == null ? '--' : '${tel.vehicleVolts!.toStringAsFixed(1)}V',
                           style: TextStyle(
-                            color: tel.lowVehicleBattery
+                            color: tel.vehicleVolts == null ? AppColors.textLo : tel.lowVehicleBattery
                                 ? AppColors.amber
                                 : AppColors.online,
                             fontSize: 11,

@@ -3,3 +3,8 @@
 /dependencies.lock
 /sdkconfig*
 /host_tests/*.exe
+/design/*.ttf
+/design/lvgl/
+/design/build/
+/tools/host_screenshots/
+/design/ui-glyphs.txt

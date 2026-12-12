@@ -11,6 +11,7 @@ import httpx
 
 from ..config import settings
 from ..schemas import VoiceAction
+from .http_client import http_client
 
 logger = logging.getLogger(__name__)
 
@@ -148,9 +149,9 @@ def _build_tools(has_camp_module: bool) -> list[dict[str, Any]]:
 
 
 async def _request_llm_message(url: str, headers: dict, payload: dict) -> dict:
-    async with httpx.AsyncClient(timeout=settings.llm_timeout_sec) as client:
+    async with http_client(timeout=settings.llm_timeout_sec) as client:
         if not settings.llm_stream:
-            resp = await client.post(url, json=payload, headers=headers)
+            resp = await client.post(url, json=payload, headers=headers, timeout=settings.llm_timeout_sec)
             resp.raise_for_status()
             choice = resp.json()["choices"][0]
             if choice.get("finish_reason") not in {"stop", "tool_calls"}:
@@ -160,7 +161,7 @@ async def _request_llm_message(url: str, headers: dict, payload: dict) -> dict:
         content: list[str] = []
         calls: dict[int, dict] = {}
         finish_reason = None
-        async with client.stream("POST", url, json=payload, headers=headers) as resp:
+        async with client.stream("POST", url, json=payload, headers=headers, timeout=settings.llm_timeout_sec) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():
                 if not line.startswith("data:"):
@@ -199,6 +200,8 @@ async def _call_llm(
     history: list[dict[str, str]],
     user_text: str,
     has_camp_module: bool,
+    *,
+    hardware: bool = False,
 ) -> tuple[str, list[VoiceAction]]:
     url = settings.llm_base_url.rstrip("/") + "/chat/completions"
     messages = [{"role": "system", "content": system_prompt}, *history, {"role": "user", "content": user_text}]
@@ -208,18 +211,20 @@ async def _call_llm(
         "tools": _build_tools(has_camp_module),
         "tool_choice": "auto",
         "temperature": 0.4,
-        "max_tokens": settings.llm_max_tokens,
+        "max_tokens": min(settings.llm_max_tokens, 128) if hardware else settings.llm_max_tokens,
         "stream": settings.llm_stream,
     }
     # The SDK extra_body fields belong at the top level in direct HTTP requests.
-    if settings.llm_enable_thinking is not None:
+    if hardware:
+        payload["enable_thinking"] = False
+    elif settings.llm_enable_thinking is not None:
         payload["enable_thinking"] = settings.llm_enable_thinking
     headers = {
         "Authorization": f"Bearer {settings.llm_api_key}",
         "Content-Type": "application/json",
     }
     msg = await asyncio.wait_for(
-        _request_llm_message(url, headers, payload), timeout=settings.llm_timeout_sec
+        _request_llm_message(url, headers, payload), timeout=min(settings.llm_timeout_sec, 20) if hardware else settings.llm_timeout_sec
     )
     actions: list[VoiceAction] = []
     for tc in msg.get("tool_calls") or []:
@@ -406,6 +411,24 @@ def _local_fallback_chat(
     )
 
 
+def is_fast_light_command(text: str) -> bool:
+    """Closed grammar: questions, negations and compound instructions stay with LLM."""
+    text = re.sub(r"\s+", "", text.lower()).rstrip("。！!.")
+    text = re.sub(r"^(?:请帮我|帮我|请)", "", text)
+    if len(text) > 32:
+        return False
+    targets = [key for keys, _, _ in GROUP_KEYWORDS for key in keys if re.search(r"[\u4e00-\u9fff]", key)]
+    targets += ["所有灯", "全部灯", "全车射灯", "全部射灯", "所有射灯"]
+    target = "(?:" + "|".join(re.escape(k) for k in sorted(targets, key=len, reverse=True)) + ")"
+    operation = r"(?:打开|开启|点亮|关闭|关掉|熄灭)"
+    return bool(
+        re.fullmatch(operation + target + r"(?:白光)?", text)
+        or re.fullmatch(target + operation, text)
+        or re.fullmatch(r"(?:全关|全部关灯|关闭全部射灯|关掉它|关闭它|再暗一点|再亮一点|暗一点|亮一点)", text)
+        or re.fullmatch(r"(?:把)?(?:白光)?亮度(?:调到|调至|设为|设置为)?(?:[5-9]|[1-9][0-9]|100)%?", text)
+    )
+
+
 async def run_voice_agent(
     conn: sqlite3.Connection,
     device_row: sqlite3.Row,
@@ -413,7 +436,12 @@ async def run_voice_agent(
     user_text: str,
     has_camp_module: bool,
     context: dict[str, Any],
+    *,
+    hardware: bool = False,
 ) -> tuple[str, list[VoiceAction], str]:
+    if hardware and is_fast_light_command(user_text):
+        reply, actions = _local_fallback_chat(conn, device_row, user_text, has_camp_module, context)
+        return reply, actions, "local_fast"
     if settings.llm_enabled:
         prompt = _build_system_prompt(
             role_id=device_row["role_id"],
@@ -421,18 +449,31 @@ async def run_voice_agent(
             has_camp_module=has_camp_module,
             context=context,
         )
+        if hardware:
+            prompt += "\n这是硬件语音对话，请立即给出简短口语回复，最多两句，不输出思考过程。"
         try:
             reply, actions = await _call_llm(
                 system_prompt=prompt,
                 history=history if device_row["memory_enabled"] else [],
                 user_text=user_text,
                 has_camp_module=has_camp_module,
+                hardware=hardware,
             )
             return reply, actions, "llm"
         except Exception as error:
             # 上游 LLM 异常时自动平滑降级到本地语义引擎，避免车内控灯不可用
             status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
             logger.warning("LLM fallback: %s, status=%s", type(error).__name__, status)
+            if hardware:
+                from fastapi import HTTPException
+                timeout = isinstance(error, (httpx.TimeoutException, TimeoutError))
+                raise HTTPException(504 if timeout else 502,
+                    "智能对话超时，请稍后重试" if timeout else "智能对话暂时不可用，请稍后重试") from None
+
+    if hardware:
+        # The general fallback matches mentions of lights, even in negated chat.
+        # Only the closed grammar above may execute locally on hardware.
+        return "智能对话尚未配置，请先使用明确的开关灯指令。", [], "local_fallback"
 
     reply, actions = _local_fallback_chat(
         conn=conn,

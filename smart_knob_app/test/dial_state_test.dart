@@ -1,0 +1,345 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:smart_knob_app/ble/ble_manager.dart';
+import 'package:smart_knob_app/ble/protocol.dart';
+import 'package:smart_knob_app/i18n/strings.dart';
+import 'package:smart_knob_app/models/knob_models.dart';
+import 'package:smart_knob_app/screens/ai_voice_screen.dart';
+import 'package:smart_knob_app/screens/dials_screen.dart';
+import 'package:smart_knob_app/state/app_state.dart';
+
+class TestBleManager extends BleManager {
+  TestBleManager() : super(onState: (_) {}, strings: () => S(AppLang.zh)) {
+    notifyReady = true;
+  }
+
+  bool connected = true;
+  bool failWrite = false;
+  final writes = <List<int>>[];
+
+  @override
+  bool get isConnected => connected;
+
+  @override
+  Future<void> send(Uint8List msg, {bool reportErrors = false}) async {
+    writes.add(msg.toList());
+    if (failWrite) throw StateError('Write failed');
+  }
+
+  @override
+  Future<void> disconnect({bool silent = false}) async {
+    connected = false;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(
+    const MethodChannel('xyz.luan/audioplayers.global'),
+    (_) async => null,
+  );
+  messenger.setMockMethodCallHandler(
+    const MethodChannel('xyz.luan/audioplayers.global/events'),
+    (_) async => null,
+  );
+  messenger.setMockMethodCallHandler(
+    const MethodChannel('xyz.luan/audioplayers'),
+    (call) async {
+      if (call.method == 'create') {
+        final id = (call.arguments as Map)['playerId'];
+        messenger.setMockMethodCallHandler(
+          MethodChannel('xyz.luan/audioplayers/events/$id'),
+          (_) async => null,
+        );
+      }
+      return null;
+    },
+  );
+
+  late AppState state;
+  late TestBleManager ble;
+  late List<String> toasts;
+
+  void voice(String event, Object? text, {int? turn, String? stage}) =>
+      state.onDeviceMessage(
+        Protocol.opVoiceEvent,
+        utf8.encode(
+          jsonEncode({
+            'event': event,
+            'text': text,
+            if (turn != null) 'turn': turn,
+            if (stage != null) 'stage': stage,
+          }),
+        ),
+      );
+
+  void telemetry(Map<String, Object?> fields) => state.onDeviceMessage(
+    Protocol.opTelemetry,
+    utf8.encode(jsonEncode(fields)),
+  );
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    state = AppState(await SharedPreferences.getInstance());
+    ble = TestBleManager();
+    state.ble = ble;
+    toasts = [];
+    state.onToast = toasts.add;
+    state.setConn(ConnState.connected);
+    await Future<void>.delayed(Duration.zero);
+  });
+  tearDown(() async {
+    state.dispose();
+    await Future<void>.delayed(Duration.zero);
+  });
+
+  test(
+    'only matching rendered telemetry confirms; preview remains independent',
+    () async {
+      telemetry({'dial': 0});
+      state.previewDial(2);
+      state.pushDialToKnob(2);
+      await Future<void>.delayed(Duration.zero);
+      expect(ble.writes.single, [0xa5, 0x34, 0, 1, 2]);
+      expect(state.pendingDialId, 2);
+      expect(state.telemetry.activeDialId, 0);
+      expect(toasts.last, state.s.dialWaiting);
+      state.pushDialToKnob(3);
+      expect(ble.writes, hasLength(1));
+      state.previewDial(5);
+      telemetry({'dial': 0});
+      expect(state.pendingDialId, 2);
+      expect(state.selectedDialId, 5);
+      telemetry({'dial': 2});
+      expect(state.pendingDialId, isNull);
+      expect(state.telemetry.activeDialId, 2);
+      expect(state.selectedDialId, 5);
+      expect(toasts.last, contains('旋钮已显示表盘'));
+      final count = toasts.length;
+      telemetry({'dial': 2});
+      expect(toasts, hasLength(count));
+    },
+  );
+
+  test('disconnect cancels pending and ignores late telemetry', () {
+    state.pushDialToKnob(3);
+    state.setConn(ConnState.disconnected);
+    expect(state.pendingDialId, isNull);
+    expect(toasts.last, state.s.dialDisconnected);
+    telemetry({'dial': 3, 'bat': 84});
+    expect(state.telemetry.activeDialId, -1);
+    expect(state.telemetry.batteryPct, isNull);
+    expect(state.selectedDialId, 3);
+  });
+
+  test('disconnected or notify-unready transport cannot start a send', () {
+    ble.connected = false;
+    state.pushDialToKnob(1);
+    ble.connected = true;
+    ble.notifyReady = false;
+    state.pushDialToKnob(1);
+    expect(state.pendingDialId, isNull);
+    expect(ble.writes, isEmpty);
+    expect(state.telemetry.activeDialId, -1);
+    expect(toasts.last, state.s.dialConnectFirst);
+  });
+
+  test(
+    'write failure clears pending without activating the requested dial',
+    () async {
+      ble.failWrite = true;
+      state.pushDialToKnob(4);
+      await Future<void>.delayed(Duration.zero);
+      expect(state.pendingDialId, isNull);
+      expect(state.telemetry.activeDialId, -1);
+      expect(toasts.last, state.s.dialSendFailed);
+    },
+  );
+
+  test(
+    'real telemetry starts unknown and front disconnect drops old voltage',
+    () {
+      expect(state.telemetry.batteryPct, isNull);
+      expect(state.telemetry.rollDeg, isNull);
+      expect(state.telemetry.pitchDeg, isNull);
+      expect(state.telemetry.frontBoardLinked, isFalse);
+      expect(state.telemetry.vehicleVolts, isNull);
+      telemetry({'vmv': 12600, 'flk': false});
+      expect(state.telemetry.vehicleVolts, isNull);
+      telemetry({'flk': true, 'vmv': 11500, 'bat': 0, 'roll': 0, 'pitch': 0});
+      expect(state.telemetry.vehicleVolts, 11.5);
+      expect(state.telemetry.lowVehicleBattery, isTrue);
+      expect(state.telemetry.batteryPct, 0);
+      expect(state.telemetry.hasAttitude, isTrue);
+      telemetry({'dial': 1});
+      expect(state.telemetry.vehicleVolts, 11.5);
+      telemetry({'flk': false});
+      expect(state.telemetry.vehicleBatteryMv, isNull);
+      expect(state.telemetry.lowVehicleBattery, isFalse);
+      telemetry({'flk': true});
+      expect(state.telemetry.vehicleVolts, isNull);
+      state.setConn(ConnState.disconnected);
+      expect(state.telemetry.batteryPct, isNull);
+      expect(state.telemetry.hasAttitude, isFalse);
+    },
+  );
+
+  test(
+    'Demo retains sample readings and clears them when returning to real mode',
+    () {
+      state.pushDialToKnob(4);
+      state.setDemoMode(true);
+      expect(state.pendingDialId, isNull);
+      expect(state.telemetry.batteryPct, 84);
+      expect(state.telemetry.vehicleVolts, 12.6);
+      expect(state.telemetry.hasAttitude, isTrue);
+      state.pushDialToKnob(5);
+      expect(state.telemetry.activeDialId, 5);
+      state.setDemoMode(false);
+      expect(state.telemetry.vehicleVolts, isNull);
+      expect(state.telemetry.batteryPct, isNull);
+      expect(state.telemetry.hasAttitude, isFalse);
+      expect(state.telemetry.activeDialId, -1);
+    },
+  );
+
+  test('dial IDs use one byte in 0..5 and reject invalid telemetry', () {
+    for (final theme in kDialThemes) {
+      expect(Protocol.setDial(theme.id), [0xa5, 0x34, 0, 1, theme.id]);
+    }
+    expect(() => Protocol.setDial(-1), throwsRangeError);
+    expect(() => Protocol.setDial(6), throwsRangeError);
+    for (final invalid in [-1, 6, 256, 2.5, '2', null]) {
+      telemetry({'dial': invalid});
+      expect(state.telemetry.activeDialId, -1);
+    }
+  });
+
+  test('pairing instructions use the screen setting', () {
+    state.onDeviceMessage(
+      Protocol.opVoiceEvent,
+      utf8.encode(jsonEncode({'event': 'pairing_required'})),
+    );
+    expect(toasts.single, state.s.allowNewPhoneHint);
+    expect(toasts.single, contains('允许新手机'));
+    expect(toasts.single, isNot(contains('BOOT')));
+  });
+
+  test(
+    'voice stages retain the reply until the next turn and reject old events',
+    () {
+      voice('error', '上一轮失败', turn: 1);
+      expect(state.voiceDisplayText, '上一轮失败');
+      voice('stt', '打开射灯', turn: 2);
+      expect(state.voiceErrorText, isEmpty);
+      voice('processing', '正在查询设备', turn: 2, stage: 'device_state');
+      voice('processing', '正在思考', turn: 2, stage: 'llm');
+      voice('reply', '已打开射灯', turn: 2);
+      for (final stage in ['tts', 'audio', 'playback']) {
+        voice('processing', '处理中：$stage', turn: 2, stage: stage);
+        expect(state.lastVoiceReply, '已打开射灯');
+        expect(state.voiceDisplayText, '已打开射灯');
+        expect(state.voiceProcessingText, '处理中：$stage');
+      }
+      final count = toasts.length;
+      voice('error', '过期错误', turn: 1);
+      voice('reply', '过期回复', turn: 1);
+      expect(toasts, hasLength(count));
+      expect(state.voiceDisplayText, '已打开射灯');
+      voice('processing', '正在识别', turn: 3);
+      expect(state.lastVoiceReply, isEmpty);
+      expect(state.lastVoiceTranscript, isEmpty);
+      expect(state.voiceErrorText, isEmpty);
+      expect(state.statusLog, '正在识别');
+      expect(state.voiceDisplayText, '正在识别');
+      state.setConn(ConnState.disconnected);
+      expect(state.voiceDisplayText, isEmpty);
+    },
+  );
+
+  test('legacy processing clears errors without erasing later replies', () {
+    voice('error', '旧错误');
+    voice('processing', '正在识别');
+    expect(state.voiceErrorText, isEmpty);
+    voice('stt', '打开射灯');
+    voice('reply', '已打开射灯');
+    voice('processing', '正在合成语音');
+    expect(state.voiceDisplayText, '已打开射灯');
+    voice('processing', '正在识别');
+    expect(state.lastVoiceReply, isEmpty);
+    expect(state.lastVoiceTranscript, isEmpty);
+  });
+
+  test('voice text is type checked, bounded and displayed as plain text', () {
+    voice('processing', '正在识别', turn: 1);
+    voice('processing', {'unexpected': 'object'}, turn: 2);
+    expect(state.voiceDisplayText, '正在识别');
+    voice('processing', '\u0000<b>状态</b>\u0007', turn: 2);
+    expect(state.voiceDisplayText, '<b>状态</b>');
+    voice('processing', List.filled(600, '🙂').join(), turn: 2);
+    expect(state.voiceProcessingText.runes.length, 512);
+    voice('processing', '   ', turn: 2);
+    expect(state.voiceDisplayText, state.s.voiceProcessing);
+  });
+
+  testWidgets('voice reply and playback stage remain separately visible', (
+    tester,
+  ) async {
+    voice('stt', '打开射灯', turn: 10);
+    voice('reply', '已打开射灯', turn: 10);
+    voice('processing', '正在播报', turn: 10);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: AiVoiceScreen(state: state)),
+      ),
+    );
+    expect(find.text('已打开射灯'), findsOneWidget);
+    expect(find.text('正在播报'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('send button waits for ACK, times out, and allows retry', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AnimatedBuilder(
+            animation: state,
+            builder: (_, _) => DialsScreen(state: state),
+          ),
+        ),
+      ),
+    );
+    state.previewDial(2);
+    state.pushDialToKnob(2);
+    await tester.pump();
+    final pendingButton = find.widgetWithText(
+      FilledButton,
+      state.s.dialWaiting,
+    );
+    expect(pendingButton, findsOneWidget);
+    expect(tester.widget<FilledButton>(pendingButton).onPressed, isNull);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.pump(const Duration(seconds: 9));
+    expect(state.pendingDialId, isNull);
+    expect(state.telemetry.activeDialId, -1);
+    expect(toasts.last, state.s.dialTimedOut);
+    final sendButton = find.widgetWithText(FilledButton, state.s.dialPushBtn);
+    expect(tester.widget<FilledButton>(sendButton).onPressed, isNotNull);
+    state.pushDialToKnob(2);
+    telemetry({'dial': 2});
+    await tester.pump();
+    expect(state.pendingDialId, isNull);
+    expect(state.telemetry.activeDialId, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}

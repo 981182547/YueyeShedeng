@@ -15,13 +15,15 @@ from .database import init_db
 from .routers import admin, devices, ota, voice, hardware_voice, activation
 from .services.identity import principal
 from .services.hardware_audio import audio_decoder_available
+from .services.http_client import server_http_pool
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     init_db()
     audio_decoder_available()
-    yield
+    async with server_http_pool():
+        yield
 
 
 app = FastAPI(

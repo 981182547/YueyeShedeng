@@ -6,21 +6,30 @@ import json
 import logging
 import re
 import secrets
-from contextlib import suppress
+import time
+from contextlib import asynccontextmanager, suppress
+
+import httpx
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 
 from ..config import settings
 from ..database import ensure_device, get_conn
 from ..schemas import VoiceChatRequest
-from ..services.hardware_audio import download_reply, recognize, rms, require_audio_decoder
+from ..services.hardware_audio import AsrError, download_reply, recognize, rms, require_audio_decoder
+from ..services.ai_agent import is_fast_light_command
 from ..services.tts import synthesize
 from ..services.identity import principal
-from .voice import voice_chat
+from .voice import hardware_voice_chat as voice_chat
 
 router = APIRouter(tags=["Hardware Voice"])
 logger = logging.getLogger(__name__)
 _online: dict[str, 'Session'] = {}
+RPC_TIMEOUT_SEC = 8
+
+
+class HardwareAckError(Exception):
+    pass
 
 
 class Session:
@@ -37,6 +46,22 @@ class Session:
         self.speech = False
         self.quiet_bytes = 0
         self.turn_id = 0
+        self.stage = "prepare"
+
+    @asynccontextmanager
+    async def phase(self, stage: str, message: str):
+        self.stage = stage
+        started = time.monotonic()
+        await self.send({"type": "processing", "stage": stage, "message": message})
+        outcome = "ok"
+        try:
+            yield
+        except BaseException:
+            outcome = "failed"
+            raise
+        finally:
+            logger.info("Hardware voice stage: session=%s turn=%d stage=%s outcome=%s elapsed_ms=%d",
+                self.session_id[:8], self.turn_id, stage, outcome, (time.monotonic() - started) * 1000)
 
     async def send(self, data):
         async with self.send_lock:
@@ -49,52 +74,91 @@ class Session:
         self.pending[identity] = future
         try:
             await self.send({"type": name, "id": identity, **arguments})
-            response = await asyncio.wait_for(future, 8)
+            response = await asyncio.wait_for(future, RPC_TIMEOUT_SEC)
             if response.get("ok") is not True:
-                raise ValueError("Hardware rejected action")
+                raise HardwareAckError()
             return response.get("state", {})
         finally:
             self.pending.pop(identity, None)
 
-    async def alert(self, message: str):
-        await self.send({"type": "alert", "status": "语音服务", "message": message, "emotion": "neutral"})
+    async def alert(self, message: str, *, code: str = "voice_error", stage: str | None = None):
+        await self.send({"type": "alert", "status": "语音服务", "message": message, "emotion": "neutral",
+                         "code": code, "stage": stage or self.stage})
+
+    def failure(self, error: Exception) -> tuple[str, str]:
+        if isinstance(error, AsrError):
+            return error.code, error.detail
+        if self.stage in {"device_state", "device_apply"}:
+            if isinstance(error, TimeoutError):
+                return "hardware_ack_timeout", "设备确认超时，尚未确认控灯结果，请检查硬件连接后重试"
+            return "hardware_ack_rejected", "设备未确认操作，尚未确认控灯结果，请检查硬件状态"
+        if isinstance(error, HTTPException):
+            # Service HTTP errors contain fixed, user-facing messages only.
+            return self.stage + "_failed", error.detail
+        if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+            return self.stage + "_timeout", "语音服务等待超时，请稍后重试"
+        messages = {"prepare": "服务器音频组件不可用，请管理员检查依赖",
+                    "asr": "语音识别暂时不可用，请稍后重试",
+                    "llm": "智能对话暂时不可用，请稍后重试",
+                    "tts": "文字回复已完成，语音合成暂时不可用",
+                    "audio": "文字回复已完成，语音下载或解码失败，请检查服务器网络及音频组件"}
+        return self.stage + "_failed", messages.get(self.stage, "语音处理失败，请稍后重试")
 
     async def turn(self, pcm: bytes):
+        started = time.monotonic()
         try:
             await self.send({"type": "recording_stop"})
             # Check before ASR/LLM calls, quota consumption or changing any lights.
-            require_audio_decoder()
-            text = await recognize(pcm)
+            async with self.phase("prepare", "正在准备语音识别"):
+                require_audio_decoder()
+            async with self.phase("asr", "正在识别，请稍候"):
+                text = await recognize(pcm)
             if not text:
                 await self.send({"type": "tts", "state": "stop"})
+                await self.alert("没有听清，请靠近麦克风再说一次", code="asr_empty", stage="asr")
                 return
             await self.send({"type": "stt", "text": text})
-            snapshot = await self.rpc("get_state", {})
-            if not isinstance(snapshot, dict):
-                raise ValueError("Invalid device snapshot")
-            result = await voice_chat(VoiceChatRequest(device_id=self.device_id, text=text,
-                context={**snapshot, "has_camp_module": False}))
+            async with self.phase("device_state", "正在读取设备状态"):
+                snapshot = await self.rpc("get_state", {})
+                if not isinstance(snapshot, dict):
+                    raise HardwareAckError()
+            fast = is_fast_light_command(text)
+            async with self.phase("local_command" if fast else "llm", "正在处理控灯指令" if fast else "正在回复，请稍候"):
+                result = await voice_chat(VoiceChatRequest(device_id=self.device_id, text=text,
+                    context={**snapshot, "has_camp_module": False}))
             if result.actions:
                 # Wait for actual device acknowledgement before claiming the action completed.
-                await self.rpc("apply", {"actions": [a.model_dump(exclude_none=True) for a in result.actions]})
+                async with self.phase("device_apply", "正在等待设备确认"):
+                    await self.rpc("apply", {"actions": [a.model_dump(exclude_none=True) for a in result.actions]})
+            # Text is ready after ACK; don't leave the display blank during TTS.
+            await self.send({"type": "tts", "state": "sentence_start", "text": result.reply})
             with get_conn() as conn:
                 device = ensure_device(conn, self.device_id)
                 tone = device["tone_id"]
-            speech = await synthesize(result.reply[:500], tone, "zh")
-            packets = await download_reply(speech.audio_url)
-            await self.send({"type": "tts", "state": "start"})
-            await self.send({"type": "tts", "state": "sentence_start", "text": result.reply})
-            for packet in packets:
-                async with self.send_lock:
-                    await self.ws.send_bytes(packet)
-                await asyncio.sleep(0.02)
-            await self.send({"type": "tts", "state": "stop"})
+            async with self.phase("tts", "正在生成语音回复"):
+                speech = await synthesize(result.reply[:500], tone, "zh")
+            async with self.phase("audio", "正在加载语音回复"):
+                packets = await download_reply(speech.audio_url)
+            async with self.phase("playback", "正在播放语音回复"):
+                await self.send({"type": "tts", "state": "start"})
+                for index, packet in enumerate(packets):
+                    async with self.send_lock:
+                        await self.ws.send_bytes(packet)
+                    if index == 0:
+                        logger.info("Hardware voice first PCM: session=%s turn=%d first_pcm_ms=%d",
+                            self.session_id[:8], self.turn_id, (time.monotonic() - started) * 1000)
+                    await asyncio.sleep(len(packet) / 32000)
+                await self.send({"type": "tts", "state": "stop"})
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            logger.warning("Hardware voice turn failed: type=%s module=%s", type(error).__name__, getattr(error, "name", None))
-            await self.send({"type": "tts", "state": "stop"})
-            await self.alert(error.detail if isinstance(error, HTTPException) else "语音处理失败，请检查服务器日志及硬件连接")
+            code, message = self.failure(error)
+            logger.warning("Hardware voice turn failed: session=%s turn=%d stage=%s code=%s type=%s elapsed_ms=%d pcm_bytes=%d",
+                self.session_id[:8], self.turn_id, self.stage, code, type(error).__name__,
+                (time.monotonic() - started) * 1000, len(pcm))
+            with suppress(Exception):
+                await self.send({"type": "tts", "state": "stop"})
+                await self.alert(message, code=code)
 
     async def stop_job(self):
         if self.job and not self.job.done():
@@ -105,11 +169,14 @@ class Session:
 
     async def finish_recording(self):
         self.listening = False
+        logger.info("Hardware recording: session=%s turn=%d pcm_bytes=%d duration_ms=%d rms=%d speech=%s",
+            self.session_id[:8], self.turn_id, len(self.pcm), len(self.pcm) * 1000 // 32000,
+            rms(bytes(self.pcm)), self.speech)
         if len(self.pcm) >= 3200 and self.speech:
             self.job = asyncio.create_task(self.turn(bytes(self.pcm[:16000 * 2 * 15])))
         else:
             await self.send({"type": "tts", "state": "stop"})
-            await self.alert("没有听清，请靠近麦克风再说一次")
+            await self.alert("没有听清，请靠近麦克风再说一次", code="recording_empty", stage="recording")
         self.pcm.clear()
 
     async def handle(self, message):
@@ -141,6 +208,7 @@ class Session:
             if not isinstance(turn, int) or isinstance(turn, bool) or not 0 <= turn <= 2147483647:
                 raise ValueError("Invalid recording turn")
             self.turn_id = turn
+            self.stage = "recording"
             self.pcm.clear()
             self.speech, self.quiet_bytes = False, 0
             self.manual = data.get("mode") == "manual"

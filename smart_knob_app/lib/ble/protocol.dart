@@ -36,7 +36,7 @@ class Protocol {
   static const opSetSensor = 0x22; // [autoLight, dayDuty, luxHi, luxLo, rainAmber, autoScreen, scrBright, strobeSpeed]
   static const opWifiScan = 0x30; // [] 触发 ESP32-S3 扫描周围 2.4G Wi-Fi
   static const opWifiConnect = 0x32; // UTF-8 JSON: {"ssid":"...","pwd":"..."}
-  static const opSetDial = 0x34; // [dialId]
+  static const opSetDial = 0x34; // [dialId 0..5]，渲染完成由 0x21 的 dial 确认
   static const opOtaStart = 0x35; // UTF-8 URL (空表示使用后台默认最新)
   static const opCalibrateImu = 0x37; // [] 六轴姿态仪一键水平归零
   static const opPairFront = 0x38; // [] 触发车内 S3 与前舱 C3 BLE 配对
@@ -110,7 +110,10 @@ class Protocol {
   static Uint8List wifiConnect(String ssid, String password) =>
       jsonFrame(opWifiConnect, {'ssid': ssid, 'pwd': password});
 
-  static Uint8List setDial(int dialId) => frame(opSetDial, [dialId & 0xFF]);
+  static Uint8List setDial(int dialId) {
+    RangeError.checkValueInInterval(dialId, 0, 5, 'dialId');
+    return frame(opSetDial, [dialId]);
+  }
   static Uint8List voiceServer(String url, String token) =>
       jsonFrame(opSetVoiceServer, {'url': url, 'token': token});
 
@@ -228,6 +231,7 @@ class TelemetryPacket {
     try {
       final raw = jsonDecode(utf8.decode(payload));
       if (raw is! Map<String, dynamic>) return null;
+      final dial = raw['dial'];
       return TelemetryPacket(
         batteryPct: (raw['bat'] as num?)?.toInt(),
         charging: raw['chg'] is bool ? raw['chg'] as bool : null,
@@ -238,7 +242,7 @@ class TelemetryPacket {
         parked: raw['park'] is bool ? raw['park'] as bool : null,
         roll: (raw['roll'] as num?)?.toDouble(),
         pitch: (raw['pitch'] as num?)?.toDouble(),
-        dialId: (raw['dial'] as num?)?.toInt(),
+        dialId: dial is int && dial >= 0 && dial <= 5 ? dial : null,
         lux: (raw['lux'] as num?)?.toInt(),
         night: raw['night'] is bool ? raw['night'] as bool : null,
         rain: raw['rain'] is bool ? raw['rain'] as bool : null,

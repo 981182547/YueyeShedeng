@@ -42,6 +42,8 @@ public:
     void Rect(int x, int y, int w, int h, uint16_t color);
     void Text(int x, int y, const char* text, uint16_t color, int scale = 2);
     esp_err_t Flush();
+    // Synchronous partial RGB565 transfer used by the independent LVGL UI.
+    esp_err_t Blit(int x, int y, int width, int height, const uint16_t* pixels, int stride_pixels = 0);
     esp_err_t Brightness(uint8_t value);
     bool ready() const { return pixels_ != nullptr && io_ != nullptr && ready_; }
 
@@ -65,6 +67,7 @@ public:
     esp_err_t ReadPcm(int16_t* data, int samples) { return Transfer(true, data, samples); }
     esp_err_t WritePcm(int16_t* data, int samples) { return Transfer(false, data, samples); }
     void SetVolume(int value) { volume.store(value); }
+    esp_err_t ApplyVolume() { return esp_codec_dev_set_out_vol(codec_, volume.load()) == 0 ? ESP_OK : ESP_FAIL; }
     std::atomic<AudioPhase> phase{AudioPhase::Missing};
     std::atomic<int> rms{0}, peak{0}, clipped{0}, progress{0}, volume{45}, loops{0};
     std::atomic<int> last_error{0};

@@ -284,13 +284,13 @@ class _DeviceScreenState extends State<DeviceScreen> {
                   Expanded(
                     child: _TelemetryTile(
                       label: s.knobBattery,
-                      value: st.isConnected ? '${tel.batteryPct}%' : '--',
+                      value: st.isConnected && tel.batteryPct != null ? '${tel.batteryPct}%' : '--',
                       icon: tel.charging
                           ? Icons.battery_charging_full_rounded
                           : Icons.battery_std_rounded,
-                      color: !st.isConnected
+                      color: !st.isConnected || tel.batteryPct == null
                           ? AppColors.textLo
-                          : (tel.batteryPct < 20
+                          : (tel.batteryPct! < 20
                                 ? AppColors.accent
                                 : AppColors.online),
                     ),
@@ -299,11 +299,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
                   Expanded(
                     child: _TelemetryTile(
                       label: s.vehicleBattery,
-                      value: st.isConnected
-                          ? '${tel.vehicleVolts.toStringAsFixed(1)}V'
+                      value: st.isConnected && tel.vehicleVolts != null
+                          ? '${tel.vehicleVolts!.toStringAsFixed(1)}V'
                           : '--',
                       icon: Icons.directions_car_filled_rounded,
-                      color: !st.isConnected
+                      color: !st.isConnected || tel.vehicleVolts == null
                           ? AppColors.textLo
                           : (tel.lowVehicleBattery
                                 ? AppColors.amber
@@ -926,8 +926,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
               const SizedBox(height: 6),
               Text(
                 zh
-                    ? '连接设备并配置 Wi-Fi 后自动完成，默认角色和音色可直接使用。更换手机时，长按配对键 3 秒（OJoy 为 BOOT）允许重新绑定。'
-                    : 'Connect your device and set up Wi-Fi. Activation is automatic. Hold the pairing button (BOOT on OJoy) for 3 seconds to bind a new phone.',
+                    ? '连接设备并配置 Wi-Fi 后自动完成，默认角色和音色可直接使用。更换手机时，请在旋钮屏幕「设置」中选择「允许新手机」。'
+                    : 'Connect your device and set up Wi-Fi. Activation is automatic. To change phones, open Settings > Allow new phone on the knob screen.',
                 style: const TextStyle(color: AppColors.textLo, fontSize: 12),
               ),
             ],

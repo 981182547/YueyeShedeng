@@ -32,6 +32,14 @@ async def text_to_speech(req: TtsRequest) -> TtsResponse:
 
 @router.post("/chat", response_model=VoiceChatResponse)
 async def voice_chat(req: VoiceChatRequest) -> VoiceChatResponse:
+    return await _voice_chat(req, hardware=False)
+
+
+async def hardware_voice_chat(req: VoiceChatRequest) -> VoiceChatResponse:
+    return await _voice_chat(req, hardware=True)
+
+
+async def _voice_chat(req: VoiceChatRequest, *, hardware: bool) -> VoiceChatResponse:
     ctx_camp = req.context.get("has_camp_module")
     camp_flag = bool(ctx_camp) if isinstance(ctx_camp, bool) else None
 
@@ -58,6 +66,7 @@ async def voice_chat(req: VoiceChatRequest) -> VoiceChatResponse:
             user_text=req.text,
             has_camp_module=has_camp,
             context=req.context,
+            hardware=hardware,
         )
 
         if row["memory_enabled"]:

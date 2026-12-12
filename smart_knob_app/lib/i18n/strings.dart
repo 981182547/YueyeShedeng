@@ -270,6 +270,23 @@ class S {
   String bleScanError(Object e) => zh ? '扫描出错: $e' : 'Scan error: $e';
   String bleScanFailed(Object e) => zh ? '扫描失败: $e' : 'Scan failed: $e';
   String get bleUnsupported => zh ? '此设备不支持蓝牙' : 'Bluetooth unsupported';
+  String get dialWaiting => zh ? '等待旋钮显示回执…' : 'Waiting for knob display…';
+  String get dialTimedOut => zh
+      ? '未收到旋钮显示回执，请检查设备后重试'
+      : 'No display confirmation. Check the knob and retry.';
+  String get dialSendFailed => zh ? '表盘发送失败，请重试' : 'Dial send failed. Please retry.';
+  String get dialDisconnected => zh
+      ? '连接已断开，已取消等待表盘回执'
+      : 'Disconnected. Dial confirmation canceled.';
+  String get dialConnectFirst => zh
+      ? '请先连接旋钮并等待蓝牙通知就绪'
+      : 'Connect the knob and wait for BLE notifications first.';
+  String get allowNewPhoneHint => zh
+      ? '请在旋钮屏幕「设置」中选择「允许新手机」后重新绑定'
+      : 'On the knob screen, open Settings > Allow new phone, then bind again.';
+  String get attitudeWaiting => zh ? '等待姿态数据' : 'Waiting for attitude data';
+  String get voiceProcessing => zh ? '正在处理，请稍候' : 'Processing, please wait';
+  String get voiceDeviceError => zh ? '设备暂时无法处理语音，请重试' : 'Device voice unavailable. Please retry.';
   String get blePermissionNeeded => zh ? '需要蓝牙与位置权限才能扫描' : 'Bluetooth & location permission needed';
   String get bleUnauthorized => zh ? '请在系统设置中允许本 App 使用蓝牙' : 'Allow Bluetooth in iOS Settings';
   String bleAdapterOff(String st) => zh ? '蓝牙$st，请开启蓝牙' : 'Bluetooth is $st';
