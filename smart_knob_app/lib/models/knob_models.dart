@@ -90,58 +90,6 @@ const List<DialTheme> kDialThemes = [
   ),
 ];
 
-/// 光敏（BH1750）、雨滴与爆闪节奏参数配置。
-class SensorConfig {
-  final bool autoLightEnabled; // 光敏自动调光总开关
-  final int dayDuty;           // 白天白光占空比 5~100%
-  final int luxThreshold;      // 昼夜切换光照阈值 10~2000 lux
-  final bool rainAmberEnabled; // 检测到下雨自动切氛围黄光
-  final bool autoScreenDim;    // 车内圆屏随光敏自动调节背光
-  final int screenBrightness;  // 手动屏幕亮度 5~100%
-  final int strobeSpeed;       // 爆闪节奏：0=慢 1=标准三连闪 2=快闪
-  final bool isNight;          // 实时：当前是否判定为夜间
-  final bool isRaining;        // 实时：当前是否检测到下雨
-  final int currentLux;        // 实时：BH1750 照度值
-
-  const SensorConfig({
-    this.autoLightEnabled = true,
-    this.dayDuty = 20,
-    this.luxThreshold = 300,
-    this.rainAmberEnabled = true,
-    this.autoScreenDim = true,
-    this.screenBrightness = 85,
-    this.strobeSpeed = 1,
-    this.isNight = true,
-    this.isRaining = false,
-    this.currentLux = 42,
-  });
-
-  SensorConfig copyWith({
-    bool? autoLightEnabled,
-    int? dayDuty,
-    int? luxThreshold,
-    bool? rainAmberEnabled,
-    bool? autoScreenDim,
-    int? screenBrightness,
-    int? strobeSpeed,
-    bool? isNight,
-    bool? isRaining,
-    int? currentLux,
-  }) =>
-      SensorConfig(
-        autoLightEnabled: autoLightEnabled ?? this.autoLightEnabled,
-        dayDuty: dayDuty ?? this.dayDuty,
-        luxThreshold: luxThreshold ?? this.luxThreshold,
-        rainAmberEnabled: rainAmberEnabled ?? this.rainAmberEnabled,
-        autoScreenDim: autoScreenDim ?? this.autoScreenDim,
-        screenBrightness: screenBrightness ?? this.screenBrightness,
-        strobeSpeed: strobeSpeed ?? this.strobeSpeed,
-        isNight: isNight ?? this.isNight,
-        isRaining: isRaining ?? this.isRaining,
-        currentLux: currentLux ?? this.currentLux,
-      );
-}
-
 /// 硬件能力位掩码（由旋钮 0x21 遥测 caps 字段上报，兼容纯射灯与带露营电机盒双版本）。
 class DeviceCap {
   static const lights = 0x01; // 前舱射灯控制板

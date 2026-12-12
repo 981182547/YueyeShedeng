@@ -91,21 +91,10 @@ class S {
       zh ? '$on/$total 组' : '$on/$total groups';
   String get brightness => zh ? '白光亮度' : 'White brightness';
   String get channelDetail => zh ? '24 路分路独立控制' : '24-Channel Direct Control';
-  String get smartSensors => zh ? '智能传感 & 爆闪' : 'Smart Sensors & Strobe';
-  String get autoLight => zh ? '光敏自动调光' : 'Auto light (BH1750)';
-  String get autoLightSub => zh ? '白天自动降至设定占空比，夜间全亮' : 'Dims in daytime, full output at night';
-  String get rainAmber => zh ? '雨滴自动切黄光' : 'Rain → amber halo';
-  String get rainAmberSub => zh ? '雨雾天气临时切换外圈氛围黄光' : 'Switch to amber fog halo when raining';
-  String get dayDuty => zh ? '白天亮度' : 'Daytime duty';
-  String get luxThreshold => zh ? '昼夜阈值' : 'Lux threshold';
   String get strobeSpeed => zh ? '爆闪节奏' : 'Strobe speed';
   List<String> get strobeLabels => zh
       ? const ['慢闪', '标准三连闪', '高频快闪']
       : const ['Slow', 'Triple Burst', 'Fast'];
-  String get nightLabel => zh ? '夜间' : 'Night';
-  String get dayLabel => zh ? '白天' : 'Day';
-  String get rainLabel => zh ? '有雨' : 'Rain';
-  String get dryLabel => zh ? '晴朗' : 'Dry';
   String get lowVoltWarn => zh
       ? '前舱电瓶电压偏低（<11.6V），建议关闭高功率白光防亏电'
       : 'Low vehicle battery (<11.6V) — dim spotlights to prevent drain';

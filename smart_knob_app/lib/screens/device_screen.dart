@@ -7,7 +7,7 @@ import '../state/app_state.dart';
 import '../theme.dart';
 import '../widgets/device_picker.dart';
 
-/// Tab 4：设备绑定、前舱 BLE 互联配对、2.4G Wi-Fi 配网、传感器阈值、OTA 与后台地址。
+/// Tab 4：设备绑定、前舱 BLE 互联配对、2.4G Wi-Fi 配网、OTA 与后台地址。
 class DeviceScreen extends StatefulWidget {
   final AppState state;
   const DeviceScreen({super.key, required this.state});
@@ -23,7 +23,6 @@ class _DeviceScreenState extends State<DeviceScreen> {
     final s = st.s;
     final zh = st.zh;
     final tel = st.telemetry;
-    final sen = st.sensor;
     final wifi = st.wifiStatus;
     final ota = st.ota;
 
@@ -534,116 +533,6 @@ class _DeviceScreenState extends State<DeviceScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        if (st.vehicleOptions) ...[
-          // 光敏 / 雨滴详细阈值设置
-          _Card(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _CardTitle(
-                  icon: Icons.tune_rounded,
-                  color: AppColors.amber,
-                  title: s.smartSensors,
-                  trailing: Text(
-                    '${sen.currentLux} lux',
-                    style: const TextStyle(
-                      color: AppColors.textLo,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        s.autoLight,
-                        style: const TextStyle(
-                          color: AppColors.textHi,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    Switch(
-                      value: sen.autoLightEnabled,
-                      onChanged: (v) =>
-                          st.updateSensor(sen.copyWith(autoLightEnabled: v)),
-                    ),
-                  ],
-                ),
-                Opacity(
-                  opacity: sen.autoLightEnabled ? 1.0 : 0.45,
-                  child: Column(
-                    children: [
-                      _SliderHeader(label: s.dayDuty, value: '${sen.dayDuty}%'),
-                      Slider(
-                        value: sen.dayDuty.toDouble(),
-                        min: 5,
-                        max: 100,
-                        divisions: 19,
-                        onChanged: sen.autoLightEnabled
-                            ? (v) => st.updateSensor(
-                                sen.copyWith(dayDuty: v.round()),
-                              )
-                            : null,
-                      ),
-                      _SliderHeader(
-                        label: s.luxThreshold,
-                        value: '${sen.luxThreshold} lux',
-                      ),
-                      Slider(
-                        value: sen.luxThreshold.clamp(50, 1500).toDouble(),
-                        min: 50,
-                        max: 1500,
-                        divisions: 29,
-                        onChanged: sen.autoLightEnabled
-                            ? (v) => st.updateSensor(
-                                sen.copyWith(luxThreshold: v.round()),
-                              )
-                            : null,
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            s.rainAmber,
-                            style: const TextStyle(
-                              color: AppColors.textHi,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          Text(
-                            s.rainAmberSub,
-                            style: const TextStyle(
-                              color: AppColors.textLo,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Switch(
-                      value: sen.rainAmberEnabled,
-                      onChanged: (v) =>
-                          st.updateSensor(sen.copyWith(rainAmberEnabled: v)),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
         if (st.canControl && st.synced && !st.testBoard) ...[
           // 固件 OTA 升级
           _Card(
@@ -1361,35 +1250,6 @@ class _WifiRow extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _SliderHeader extends StatelessWidget {
-  final String label;
-  final String value;
-
-  const _SliderHeader({required this.label, required this.value});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(color: AppColors.textLo, fontSize: 12),
-        ),
-        Text(
-          value,
-          style: const TextStyle(
-            color: AppColors.textHi,
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            fontFeatures: [FontFeature.tabularFigures()],
-          ),
-        ),
-      ],
     );
   }
 }

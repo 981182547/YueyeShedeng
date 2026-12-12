@@ -1,10 +1,10 @@
-## OJoy 联调版 1.1.2+9 · 圆屏固件 0.5.1
+## OJoy 联调版 1.1.3+10 · 圆屏固件 0.5.1
 
 1. 在设备页连接 Aurora-Knob-OJoy，系统提示配对时点允许。收到设备状态且控制可用时顶栏显示「可控制」。出现换机提示时，在圆屏的「设置」中确认「允许新手机」。设备通过蓝牙直接回传姿态、亮度和音量，调平不用联网。
 2. 在「表盘」左右滑动预览或点选主题，点击「应用到圆屏」。以设备完成绘制后回报的表盘为准，8 秒无回报会提示超时。直接在圆屏滑动时，手机跟随显示。正在预览时可点「查看当前表盘」恢复跟随。
 3. 车辆停在水平地面，固定设备，在「表盘 → 调平与设置」点「水平归零」并保持静止约 2 秒。也可以在圆屏设置中归零。只在设备采样稳定、保存成功后才更新水平基准。晃动或写入失败时保留原值。重启后检查同一位置的读数。
 4. 在「表盘 → 调平与设置 → 屏幕与声音」分别来回拖动屏幕亮度（5% 至 100%）和音量（0% 至 100%）。松手后等待回传，从圆屏反向调整再看手机。未确认时 3 秒后显示最近一次上报的值。
-5. 测试板只模拟灯光，实际没有前舱、雨滴光敏、车尾控制和无线升级。控灯页切换白光、黄光、日行或爆闪，会应用到已亮灯组和下次点亮的灯组。全灭时只记住选择。
+5. 测试板只模拟灯光，实际没有前舱、车尾控制和无线升级。控灯页切换白光、黄光、日行或爆闪，会应用到已亮灯组和下次点亮的灯组。全灭时只记住选择。
 6. 重新连接时按设备读取角色、音色、记忆开关与用量。手动修改时先由圆屏保存，再写回云端。演示数据仅供演示模式使用。
 7. 表盘底图由固件自带的 LVGL 渲染程序生成。运行 `spotlight_ojoy/tools/test_ui_host.ps1` 后把 `tools/host_screenshots/dial_*.png` 复制到 App 的 `assets/dials/`。中文标题与实体圆屏一致。
 
@@ -46,7 +46,7 @@
 | `0x16` | `opGroupSet` | `[groups, act]`（2 B） | 整组动作：`0`=关、`1`=白光、`2`=日行、`3`=氛围、`4`=爆闪、`5`=微亮 |
 | `0x17` | `opParty` | `[on]`（1 B） | 娱乐模式（8 组轮流爆闪）开关 |
 | `0x23` | `opAdjustment` | [通道, 百分比] | 1 屏幕亮度，2 扬声器音量 |
-| `0x22` | `opSetSensor` | `[autoLight, dayDuty, luxHi, luxLo, rainAmber, autoScreen, scrBright, strobeSpeed]`（8 B） | 光敏/雨滴/屏幕背光/爆闪节奏（`0`=慢、`1`=三连闪、`2`=快） |
+| `0x22` | `opStrobeSpeed` | `[0,0,0,0,0,0,0,speed]` | 前舱爆闪节奏（0 慢、1 三连闪、2 快），OJoy 不发送此帧 |
 | `0x30` | `opWifiScan` | 空 | 触发 ESP32-S3 扫描周围 2.4G Wi-Fi 热点 |
 | `0x32` | `opWifiConnect` | UTF-8 JSON `{"ssid":"...","pwd":"..."}` | 下发热点凭证 |
 | `0x34` | `opSetDial` | `[dialId]`（1 B，`0~5`） | 请求切换圆屏表盘；仅在设备完成渲染并通过 `0x21` 上报匹配的 `dial` 后确认成功，BLE 写入完成不算显示回执 |
@@ -63,8 +63,8 @@
 | OP | 名称 | Payload 格式 | 说明 |
 |----|------|-------------|------|
 | `0x20` | `opStatus` | `[party, flash, dim, bright, ver, m3, m2, m1, m0, boards]`（10 B） | 兼容 2.0 灯光状态上报 |
-| `0x21` | `opTelemetry` | UTF-8 JSON `{"bat":84,"chg":false,"vmv":12600,"flk":true,"rlk":false,"caps":1,"park":true,"roll":4.2,"pitch":7.5,"dial":0,"lux":42,"night":true,"rain":false,"kfw":"2.0.1","ffw":"2.0.0","rfw":"2.0.0"}` | 旋钮电量、电瓶 mV、前舱/车尾 BLE 链路、模块能力位 `caps`（bit0=灯/bit1=露营）、驻车状态、六轴姿态、光照/雨滴、固件版本（全部字段可选） |
-| `0x24` | `opInstrument` | JSON 约 5 Hz | imu、roll、pitch、scr、vol、req、level，调平状态有 ready / sampling / moving / missing / saved / write_failed |
+| `0x21` | `opTelemetry` | UTF-8 JSON `{"bat":84,"chg":false,"vmv":12600,"flk":true,"rlk":false,"caps":1,"park":true,"roll":4.2,"pitch":7.5,"dial":0,"kfw":"2.0.1","ffw":"2.0.0","rfw":"2.0.0"}` | 旋钮电量、电瓶 mV、前舱/车尾 BLE 链路、模块能力位 `caps`（bit0=灯/bit1=露营）、驻车状态、六轴姿态、固件版本（全部字段可选） |
+| `0x24` | `opInstrument` | JSON 约 5 Hz | imu、roll、pitch、scr、vol、req、level、cal、seq、prefs，调平状态有 ready / sampling / moving / missing / saved / write_failed |
 | `0x31` | `opWifiScanResp` | UTF-8 JSON `[{"s":"SSID","r":-52,"e":1}, ...]` | 扫描到的 2.4G Wi-Fi 列表（`e`: 0=开放, 1=加密） |
 | `0x33` | `opWifiState` | UTF-8 JSON `{"st":2,"s":"SSID","r":-50,"ip":"192.168.43.12"}` | `st`: `0`=未配网、`1`=连接中、`2`=已连网、`3`=密码错误 |
 | `0x36` | `opOtaProgress` | `[phase, progress]`（2 B，`progress 0~100`） | `phase`: `0`=idle、`1`=下载、`2`=刷写、`3`=完成、`4`=失败 |

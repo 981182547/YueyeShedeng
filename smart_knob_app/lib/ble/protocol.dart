@@ -1,13 +1,11 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../models/knob_models.dart';
-
 /// 车载智能语音旋钮 2.0 统一蓝牙协议（Nordic UART Service）。
 ///
 /// 封包格式：[0xA5][OP][LEN_hi][LEN_lo][payload...]
 /// 完全向下兼容现有 2.0 8 组 24 路控灯指令（0x11~0x20），
-/// 并新增旋钮电量/姿态/光敏雨滴/Wi-Fi 配网/表盘/OTA/AI 配置指令（0x21~0x39）。
+/// 并新增旋钮电量/姿态/Wi-Fi 配网/表盘/OTA/AI 配置指令（0x21~0x39）。
 class Protocol {
   static const serviceUuid = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
   static const rxUuid = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // App -> 设备
@@ -33,7 +31,7 @@ class Protocol {
   static const opParty = 0x17; // [on]
 
   // ---- 旋钮扩展指令（App -> 设备） ----
-  static const opSetSensor = 0x22; // [autoLight, dayDuty, luxHi, luxLo, rainAmber, autoScreen, scrBright, strobeSpeed]
+  static const opStrobeSpeed = 0x22;
   static const opAdjustment = 0x23;
   static const opInstrument = 0x24;
   static const opWifiScan = 0x30; // [] 触发 ESP32-S3 扫描周围 2.4G Wi-Fi
@@ -55,7 +53,7 @@ class Protocol {
   static const opStatus =
       0x20; // [party, flash, dim, bright, ver, m3, m2, m1, m0, boards]
   static const opTelemetry =
-      0x21; // JSON：电量/充电/前舱与车尾链路/caps/电瓶mV/roll/pitch/dial/lux/night/rain
+      0x21; // JSON：电量/充电/前舱与车尾链路/caps/电瓶mV/roll/pitch/dial
   static const opWifiScanResp =
       0x31; // UTF-8 JSON list: [{"s":"SSID","r":-52,"e":1}, ...]
   static const opWifiState =
@@ -97,16 +95,9 @@ class Protocol {
 
   static Uint8List party(bool on) => frame(opParty, [on ? 1 : 0]);
 
-  static Uint8List sensorConfig(SensorConfig cfg) => frame(opSetSensor, [
-    cfg.autoLightEnabled ? 1 : 0,
-    cfg.dayDuty.clamp(5, 100),
-    (cfg.luxThreshold >> 8) & 0xFF,
-    cfg.luxThreshold & 0xFF,
-    cfg.rainAmberEnabled ? 1 : 0,
-    cfg.autoScreenDim ? 1 : 0,
-    cfg.screenBrightness.clamp(5, 100),
-    cfg.strobeSpeed.clamp(0, 2),
-  ]);
+  // 保留八字节帧长，前七字节置零。背光由独立的 0x23 指令控制。
+  static Uint8List strobeSpeed(int speed) =>
+      frame(opStrobeSpeed, [0, 0, 0, 0, 0, 0, 0, speed.clamp(0, 2)]);
 
   static Uint8List wifiScan() => frame(opWifiScan, const []);
 
@@ -219,9 +210,6 @@ class TelemetryPacket {
   final bool clearBattery;
   final bool clearAttitude;
   final int? mode;
-  final int? lux;
-  final bool? night;
-  final bool? rain;
   final String? knobFw;
   final String? frontFw;
   final String? rearFw;
@@ -243,9 +231,6 @@ class TelemetryPacket {
     this.clearBattery = false,
     this.clearAttitude = false,
     this.mode,
-    this.lux,
-    this.night,
-    this.rain,
     this.knobFw,
     this.frontFw,
     this.rearFw,
@@ -273,9 +258,6 @@ class TelemetryPacket {
         roll: (raw['roll'] as num?)?.toDouble(),
         pitch: (raw['pitch'] as num?)?.toDouble(),
         dialId: dial is int && dial >= 0 && dial <= 5 ? dial : null,
-        lux: (raw['lux'] as num?)?.toInt(),
-        night: raw['night'] is bool ? raw['night'] as bool : null,
-        rain: raw['rain'] is bool ? raw['rain'] as bool : null,
         knobFw: raw['kfw'] as String?,
         frontFw: raw['ffw'] as String?,
         rearFw: raw['rfw'] as String?,

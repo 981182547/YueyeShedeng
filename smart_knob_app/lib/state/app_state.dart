@@ -202,6 +202,7 @@ class AppState extends ChangeNotifier {
     _bindingChallenge = null;
     _lastBindAttempt = DateTime.fromMillisecondsSinceEpoch(0);
     defaultLightMode = GroupAct.white;
+    strobeSpeed = 1;
     _brightnessLock?.cancel();
     _brightnessLock = null;
     _brightnessPending = null;
@@ -422,7 +423,7 @@ class AppState extends ChangeNotifier {
   // ---- 旋钮遥测 / 露营电机 / 传感器 / Wi-Fi / OTA / AI ----
   KnobTelemetry telemetry = const KnobTelemetry();
   CampState camp = const CampState();
-  SensorConfig sensor = const SensorConfig();
+  int strobeSpeed = 1;
   int selectedDialId = 0;
   late final _dialTransfer = DialTransfer(
     onChanged: notifyListeners,
@@ -827,11 +828,6 @@ class AppState extends ChangeNotifier {
         if (t.dialId != null && conn == ConnState.connected) {
           _dialTransfer.acknowledge(t.dialId!);
         }
-        sensor = sensor.copyWith(
-          currentLux: t.lux,
-          isNight: t.night,
-          isRaining: t.rain,
-        );
         notifyListeners();
 
       case Protocol.opMotorStatus:
@@ -1136,11 +1132,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  // ---- 光敏 / 雨滴 / 爆闪 / 背光参数 ----
-  void updateSensor(SensorConfig next) {
-    sensor = next;
+  void setStrobeSpeed(int speed) {
+    if (!vehicleOptions || speed < 0 || speed > 2 || !_requireControl()) return;
+    strobeSpeed = speed;
     notifyListeners();
-    if (!demoMode) ble?.send(Protocol.sensorConfig(sensor));
+    if (!demoMode) ble?.send(Protocol.strobeSpeed(speed));
   }
 
   void calibrateImu() {

@@ -8,7 +8,7 @@ import '../theme.dart';
 import '../widgets/car_view.dart';
 import 'lamps_screen.dart';
 
-/// Tab 1：控灯主页（车图 + 8 组快捷 + 娱乐模式 + 亮度条 + 光敏/雨滴/爆闪 + 主/辅预设栏）。
+/// Tab 1：控灯主页（车图 + 8 组快捷 + 娱乐模式 + 亮度条 + 爆闪节奏 + 主/辅预设栏）。
 class LightsScreen extends StatelessWidget {
   final AppState state;
   const LightsScreen({super.key, required this.state});
@@ -17,7 +17,6 @@ class LightsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = state.s;
     final tel = state.telemetry;
-    final sen = state.sensor;
     final mainAct = state.sectionAct(kSectionMain);
     final auxAct = state.sectionAct(kSectionAux);
 
@@ -334,9 +333,8 @@ class LightsScreen extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               if (state.vehicleOptions) ...[
-                // 智能传感 & 爆闪快捷卡片
                 Container(
-                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: AppColors.surface,
                     borderRadius: BorderRadius.circular(16),
@@ -345,97 +343,30 @@ class LightsScreen extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      Text(
+                        s.strobeSpeed,
+                        style: const TextStyle(
+                          color: AppColors.textHi,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
                       Row(
                         children: [
-                          const Icon(
-                            Icons.sensors,
-                            size: 17,
-                            color: AppColors.cyan,
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              s.smartSensors,
-                              style: const TextStyle(
-                                color: AppColors.textHi,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
+                          for (var i = 0; i < s.strobeLabels.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 6),
+                            Expanded(
+                              child: _SegmentChip(
+                                label: s.strobeLabels[i],
+                                selected: state.strobeSpeed == i,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  state.setStrobeSpeed(i);
+                                },
                               ),
                             ),
-                          ),
-                          _StatusPill(
-                            icon: sen.isNight
-                                ? Icons.nightlight_round
-                                : Icons.wb_sunny_rounded,
-                            text:
-                                '${sen.isNight ? s.nightLabel : s.dayLabel} ${sen.currentLux}lx',
-                            color: sen.isNight
-                                ? AppColors.cyan
-                                : AppColors.amber,
-                          ),
-                          const SizedBox(width: 6),
-                          _StatusPill(
-                            icon: sen.isRaining
-                                ? Icons.water_drop
-                                : Icons.cloud_done_outlined,
-                            text: sen.isRaining ? s.rainLabel : s.dryLabel,
-                            color: sen.isRaining
-                                ? AppColors.amber
-                                : AppColors.online,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      _CompactSwitchRow(
-                        title: s.autoLight,
-                        subtitle: '${s.autoLightSub} (${sen.dayDuty}%)',
-                        value: sen.autoLightEnabled,
-                        onChanged: (v) => state.updateSensor(
-                          sen.copyWith(autoLightEnabled: v),
-                        ),
-                      ),
-                      const Divider(height: 8),
-                      _CompactSwitchRow(
-                        title: s.rainAmber,
-                        subtitle: s.rainAmberSub,
-                        value: sen.rainAmberEnabled,
-                        onChanged: (v) => state.updateSensor(
-                          sen.copyWith(rainAmberEnabled: v),
-                        ),
-                      ),
-                      const Divider(height: 10),
-                      Row(
-                        children: [
-                          Text(
-                            s.strobeSpeed,
-                            style: const TextStyle(
-                              color: AppColors.textLo,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Row(
-                              children: [
-                                for (var i = 0; i < 3; i++) ...[
-                                  if (i > 0) const SizedBox(width: 6),
-                                  Expanded(
-                                    child: _SegmentChip(
-                                      label: s.strobeLabels[i],
-                                      selected: sen.strobeSpeed == i,
-                                      onTap: () {
-                                        HapticFeedback.selectionClick();
-                                        state.updateSensor(
-                                          sen.copyWith(strobeSpeed: i),
-                                        );
-                                      },
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
+                          ],
                         ],
                       ),
                     ],
@@ -756,92 +687,6 @@ class _BrightnessBar extends StatelessWidget {
   }
 }
 
-class _StatusPill extends StatelessWidget {
-  final IconData icon;
-  final String text;
-  final Color color;
-
-  const _StatusPill({
-    required this.icon,
-    required this.text,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 11, color: color),
-          const SizedBox(width: 3),
-          Text(
-            text,
-            style: TextStyle(
-              color: color,
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CompactSwitchRow extends StatelessWidget {
-  final String title;
-  final String subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  const _CompactSwitchRow({
-    required this.title,
-    required this.subtitle,
-    required this.value,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  color: AppColors.textHi,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              Text(
-                subtitle,
-                style: const TextStyle(color: AppColors.textLo, fontSize: 11),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          ),
-        ),
-        Transform.scale(
-          scale: 0.86,
-          alignment: Alignment.centerRight,
-          child: Switch(value: value, onChanged: onChanged),
-        ),
-      ],
-    );
-  }
-}
-
 class _SegmentChip extends StatelessWidget {
   final String label;
   final bool selected;
@@ -864,6 +709,7 @@ class _SegmentChip extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
         child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
           padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
           alignment: Alignment.center,
           decoration: BoxDecoration(
@@ -876,7 +722,7 @@ class _SegmentChip extends StatelessWidget {
             label,
             style: TextStyle(
               color: selected ? AppColors.textHi : AppColors.textLo,
-              fontSize: 11,
+              fontSize: 13,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             ),
             maxLines: 1,

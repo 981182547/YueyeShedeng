@@ -186,7 +186,7 @@ class _CarViewState extends State<CarView> with TickerProviderStateMixin {
                 animation: Listenable.merge([_flash, _party]),
                 builder: (context, _) {
                   final flashLevel = flashing
-                      ? _flashLevel(_flash.value, st.sensor.strobeSpeed)
+                      ? _flashLevel(_flash.value, st.strobeSpeed)
                       : 1.0;
                   final partyGroup = partying
                       ? partyGroupAt(
