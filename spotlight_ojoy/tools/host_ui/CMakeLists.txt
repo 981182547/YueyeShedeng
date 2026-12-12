@@ -13,14 +13,15 @@ set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "" FORCE)
 add_subdirectory("${LVGL_SOURCE}" "${CMAKE_BINARY_DIR}/lvgl" EXCLUDE_FROM_ALL)
 # GNU assembler cannot create object paths containing Chinese on Windows.
 # CMake tracks these exact copies and refreshes them when the product source changes.
-foreach(source ui.h ui.cc sp_cn_20.c sp_cn_26.c)
+foreach(source ui.h ui.cc refresh_policy.h sp_cn_20.c sp_cn_26.c)
   configure_file("${PROJECT_ROOT}/main/ui/${source}" "${CMAKE_CURRENT_BINARY_DIR}/ui/${source}" COPYONLY)
 endforeach()
 add_executable(spotlight_ui_host host_ui.cc
   "${CMAKE_CURRENT_BINARY_DIR}/ui/ui.cc"
   "${CMAKE_CURRENT_BINARY_DIR}/ui/sp_cn_20.c"
   "${CMAKE_CURRENT_BINARY_DIR}/ui/sp_cn_26.c")
-target_include_directories(spotlight_ui_host PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ui")
+target_include_directories(spotlight_ui_host PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ui"
+  "${PROJECT_ROOT}/../xiaozhi-esp32-main/tests/ojoy_selftest/main")
 target_link_libraries(spotlight_ui_host PRIVATE lvgl::lvgl)
 if(MINGW)
   target_link_options(spotlight_ui_host PRIVATE -static -static-libgcc -static-libstdc++)

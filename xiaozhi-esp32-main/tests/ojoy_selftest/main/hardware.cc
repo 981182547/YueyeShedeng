@@ -1,4 +1,5 @@
 #include "hardware.h"
+#include "display_transfer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -247,6 +248,7 @@ void Screen::Text(int x, int y, const char* text, uint16_t color, int scale) {
 }
 
 esp_err_t Screen::Flush() {
+    static_assert(kWidth == display::kWidth && kHeight == display::kHeight && kRows == display::kStripRows);
     if (!ready())
         return ESP_ERR_INVALID_STATE;
     for (int y = 0; y < kHeight; y += kRows) {
@@ -261,10 +263,7 @@ esp_err_t Screen::Flush() {
             ready_ = false;
             return err;
         }
-        for (int i = 0; i < kWidth * kRows; ++i) {
-            const uint16_t pixel = pixels_[y * kWidth + i];
-            bounce_[i] = (pixel >> 8) | (pixel << 8);
-        }
+        display::PackStrip(pixels_, kWidth, 0, y, kWidth, kRows, bounce_);
         err =
             esp_lcd_panel_io_tx_color(io_, (0x32 << 24) | (0x2c << 8), bounce_, kWidth * kRows * 2);
         if (err != ESP_OK) {
@@ -289,7 +288,7 @@ esp_err_t Screen::Blit(int x, int y, int width, int height, const uint16_t* pixe
         x + width > kWidth || y + height > kHeight)
         return ESP_ERR_INVALID_ARG;
     if (!stride_pixels) stride_pixels = width;
-    if (stride_pixels < width) return ESP_ERR_INVALID_ARG;
+    if (!display::AlignedWindow(x, y, width, height, stride_pixels)) return ESP_ERR_INVALID_ARG;
     for (int row = 0; row < height; row += kRows) {
         const int count = std::min(kRows, height - row);
         uint8_t columns[]{uint8_t(x >> 8), uint8_t(x), uint8_t((x + width - 1) >> 8), uint8_t(x + width - 1)};
@@ -297,10 +296,7 @@ esp_err_t Screen::Blit(int x, int y, int width, int height, const uint16_t* pixe
         auto err = Command(0x2a, columns, 4);
         if (err == ESP_OK) err = Command(0x2b, rows, 4);
         if (err != ESP_OK) { ready_ = false; return err; }
-        for (int i = 0; i < width * count; ++i) {
-            const uint16_t pixel = pixels[(row + i / width) * stride_pixels + i % width];
-            bounce_[i] = (pixel >> 8) | (pixel << 8);
-        }
+        display::PackStrip(pixels, stride_pixels, 0, row, width, count, bounce_);
         err = esp_lcd_panel_io_tx_color(io_, (0x32 << 24) | (0x2c << 8), bounce_, width * count * 2);
         if (err != ESP_OK) { ready_ = false; return err; }
         if (xSemaphoreTake(done_, pdMS_TO_TICKS(1000)) != pdTRUE) {

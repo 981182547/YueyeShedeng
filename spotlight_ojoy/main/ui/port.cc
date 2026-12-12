@@ -2,6 +2,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "refresh_policy.h"
 
 namespace spotlight {
 namespace {
@@ -18,13 +19,11 @@ bool InitUiPort(ojoy::Screen &screen, ojoy::Devices &devices) {
   auto *display = lv_display_create(480, 480);
   if (!display)
     return false;
-  constexpr size_t bytes = 480 * 48 * 2;
-  void *buffer = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  void *buffer =
+      heap_caps_malloc(kUiBufferBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!buffer)
     return false;
-  lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
-  lv_display_set_buffers(display, buffer, nullptr, bytes,
-                         LV_DISPLAY_RENDER_MODE_PARTIAL);
+  ConfigureDisplayRefresh(display, buffer);
   lv_display_set_flush_cb(
       display, [](lv_display_t *d, const lv_area_t *a, uint8_t *map) {
         const auto error =

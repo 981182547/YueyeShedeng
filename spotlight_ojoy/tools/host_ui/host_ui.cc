@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "refresh_policy.h"
 #define LODEPNG_NO_COMPILE_CPP
 #include "src/libs/lodepng/lodepng.h"
 #include <algorithm>
@@ -19,7 +20,8 @@ using spotlight::UiState;
 LV_FONT_DECLARE(sp_cn_20);
 namespace {
 constexpr int side=480;
-std::array<uint16_t,side*side> draw_buffer{},pixels{};
+std::array<uint16_t,spotlight::kUiBufferBytes/2> draw_buffer{};
+std::array<uint16_t,side*side> pixels{};
 lv_display_t *display=nullptr;
 lv_indev_t *pointer=nullptr;
 lv_point_t touch{0,0};
@@ -31,6 +33,8 @@ void Check(bool ok,const char *message) {
 }
 void Flush(lv_display_t *d,const lv_area_t *a,uint8_t *data) {
   const auto stride=lv_display_get_buf_active(d)->header.stride;
+  Check(ojoy::display::AlignedWindow(a->x1,a->y1,a->x2-a->x1+1,a->y2-a->y1+1,stride/2),
+        "every partial LCD transfer meets CH13613 even window requirements");
   for(int y=a->y1;y<=a->y2;++y) {
     auto *src=reinterpret_cast<uint16_t*>(data+(y-a->y1)*stride);
     for(int x=a->x1;x<=a->x2;++x)pixels[y*side+x]=*src++;
@@ -122,8 +126,7 @@ int main(int argc,char **argv) {
   const std::filesystem::path output=argc>1?argv[1]:"host_screenshots";
   std::filesystem::create_directories(output);
   lv_init();display=lv_display_create(side,side);
-  lv_display_set_color_format(display,LV_COLOR_FORMAT_RGB565);
-  lv_display_set_buffers(display,draw_buffer.data(),nullptr,sizeof(draw_buffer),LV_DISPLAY_RENDER_MODE_FULL);
+  spotlight::ConfigureDisplayRefresh(display,draw_buffer.data());
   lv_display_set_flush_cb(display,Flush);
   pointer=lv_indev_create();lv_indev_set_type(pointer,LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(pointer,ReadPointer);lv_indev_set_display(pointer,display);
@@ -154,7 +157,16 @@ int main(int argc,char **argv) {
     gallery.push_back(Frame());Save(output/name,gallery.back());
     CheckText(lv_screen_active());
   }
-  state.dial=0;Advance(ui,state);Tap(ui,state,"进入语音助手");
+  state.dial=0;Advance(ui,state);
+  for(int i=0;i<40;++i) {
+    state.roll=(i%2?1:-1)*(i+3);state.pitch=i*0.37f;state.battery=i%2?100:7;
+    Advance(ui,state);
+  }
+  state.roll=8;state.pitch=-3.2f;state.battery=78;Advance(ui,state);
+  const auto dynamic_frame=pixels;
+  ui.Open(UiPage::Settings);Advance(ui,state);ui.Open(UiPage::Home);Advance(ui,state);
+  Check(dynamic_frame==pixels,"partial pose/text updates equal a clean screen without stale pixels");
+  Tap(ui,state,"进入语音助手");
   Check(ui.page()==UiPage::Voice,"home voice shortcut action");
   state.transcript="打开前杠和顶灯，亮度调到七成";
   state.reply="已为你开启，准备出发。";Advance(ui,state);CheckText(lv_screen_active());
