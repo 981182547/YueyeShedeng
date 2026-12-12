@@ -12,6 +12,7 @@ namespace spotlight {
 namespace {
 constexpr uint32_t bg = 0x080E16, panel = 0x142130, line = 0x283A4C;
 constexpr uint32_t white = 0xEDF4FA, muted = 0x91A6BA, green = 0x55DFB1;
+constexpr uint32_t exit_accent = 0xFF8085;
 constexpr uint32_t accents[] = {0x62CCF5, 0xFF6573, 0xFFB05A,
                                 0x68B8FF, 0x75DDBD, 0xBCACF7};
 const char *names[] = {"越野姿态仪", "赛道极速", "经典黑橙",
@@ -278,6 +279,7 @@ void ProductUi::BuildHome() {
   });
 }
 void ProductUi::BuildVoice() {
+  voice_status_text_.clear();
   Text(root_, 120, 44, 240, "语音助手", white, &sp_cn_26);
   voice_status_ = Text(root_, 65, 86, 350, "", accents[Dial(state_.dial)]);
   lv_obj_set_height(voice_status_, 32);
@@ -298,10 +300,12 @@ void ProductUi::BuildVoice() {
   lv_bar_set_range(meter_, 0, 100);
   lv_obj_remove_flag(meter_, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_style_bg_color(meter_, lv_color_hex(green), LV_PART_INDICATOR);
-  // Register both fills once. Re-setting even the same style every UI tick
-  // invalidates the entire 348 x 94 area on the partial-refresh panel.
+  // Keep the large touch target but avoid a large dim red field on the AMOLED.
   mic_button_ = Box(root_, 66, 257, 348, 94, 0x1D6554, 47);
-  lv_obj_set_style_bg_color(mic_button_, lv_color_hex(0x842D38), LV_STATE_USER_1);
+  lv_obj_set_style_bg_color(mic_button_, lv_color_hex(bg), LV_STATE_USER_1);
+  lv_obj_set_style_border_width(mic_button_, 2, 0);
+  lv_obj_set_style_border_color(mic_button_, lv_color_hex(green), 0);
+  lv_obj_set_style_border_color(mic_button_, lv_color_hex(exit_accent), LV_STATE_USER_1);
   Return(UiPage::Home, "返回表盘");
   lv_obj_add_flag(mic_button_, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_remove_flag(mic_button_, LV_OBJ_FLAG_PRESS_LOCK);
@@ -333,8 +337,10 @@ void ProductUi::ShowConversation() {
   conversation_heading_ = Text(scroll, 15, 90, 320, "助手回复", green);
   conversation_reply_ = Text(scroll, 18, 125, 314, "", white);
   lv_obj_set_style_text_align(conversation_reply_, LV_TEXT_ALIGN_LEFT, 0);
-  Button(conversation_, 102, 366, 134, 64, "退出对话", 0x842D38,
-         [this] { Open(UiPage::Home); }, true);
+  auto *exit = Button(conversation_, 102, 366, 134, 64, "退出对话", bg,
+                      [this] { Open(UiPage::Home); }, true);
+  lv_obj_set_style_border_color(exit, lv_color_hex(exit_accent), 0);
+  lv_obj_set_style_border_width(exit, 2, 0);
   Button(conversation_, 244, 366, 134, 64, "返回语音", panel, [this] {
     auto *old = conversation_;
     conversation_ = conversation_transcript_ = conversation_reply_ =
@@ -635,9 +641,10 @@ void ProductUi::Paint(bool voice_text_changed) {
         "连接后即可使用",   "准备就绪", "正在聆听",
         "正在处理，请稍候", "正在播报", "语音暂不可用"};
     const bool listening = state_.dialog && state_.phase == 2;
-    if (listening && state_.idle_seconds > 0)
-      std::snprintf(text, sizeof(text), "正在聆听 · %d 秒后退出", state_.idle_seconds);
-    const char *s = listening ? (state_.idle_seconds > 0 ? text : "正在收音 · 说完自动发送")
+    // The capture gate sets idle_seconds to zero on speech onset. Ambient
+    // noise and the idle timer must cause no panel writes between turns.
+    const bool recording = listening && state_.idle_seconds == 0;
+    const char *s = listening ? (recording ? "正在收音 · 说完自动发送" : "正在聆听 · 静默 30 秒退出")
                     : !state_.ai_enabled ? "语音已关闭，请在手机开启"
                     : !state_.factory_ready ? "设备等待出厂登记"
                     : !state_.wifi          ? "请先连接 Wi-Fi"
@@ -645,7 +652,10 @@ void ProductUi::Paint(bool voice_text_changed) {
                     : state_.phase == 3 && !state_.processing.empty()
                         ? state_.processing.c_str()
                         : status[std::clamp(state_.phase, 0, 5)];
-    Label(voice_status_, s);
+    if (voice_status_text_ != s) {
+      voice_status_text_ = s;
+      Label(voice_status_, s);
+    }
     if (voice_text_changed) {
       Label(transcript_, state_.transcript.empty() ? "请直接说话"
                                                    : state_.transcript.c_str());
@@ -656,8 +666,8 @@ void ProductUi::Paint(bool voice_text_changed) {
       Label(mic_label_, state_.dialog ? "退出对话" : "开始对话");
     }
     if (!conversation_) {
-      const int level = std::clamp(state_.mic / 30, 0, 100);
-      lv_bar_set_value(meter_, listening ? level : 0, LV_ANIM_OFF);
+      const int level = recording ? std::clamp(state_.mic / 30, 0, 100) : 0;
+      lv_bar_set_value(meter_, level, LV_ANIM_OFF);
     }
   }
   if (party_label_) Label(party_label_, state_.party ? "退出娱乐模式" : "开启娱乐模式");

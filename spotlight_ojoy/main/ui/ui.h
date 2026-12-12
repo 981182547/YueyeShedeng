@@ -77,6 +77,7 @@ private:
   void PaintConversation();
   UiPage page_ = UiPage::Home;
   UiState state_;
+  std::string voice_status_text_;
   std::function<void(UiAction, int)> action_;
   lv_obj_t *root_ = nullptr, *status_ = nullptr, *main_value_ = nullptr;
   lv_obj_t *secondary_ = nullptr, *voice_status_ = nullptr,

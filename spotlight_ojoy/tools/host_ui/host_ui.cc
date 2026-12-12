@@ -212,16 +212,28 @@ int main(int argc,char **argv) {
   auto *exit_control=lv_obj_get_parent(exit_label);
   lv_obj_get_coords(exit_control,&exit_button);
   const auto active_fill=Fill(exit_control);
+  Check(active_fill==Fill(lv_screen_active()),"exit button uses a dark field");
   watch_exit=true;
+  state.idle_seconds=30;
+  Advance(ui,state);
+  CheckText(lv_screen_active());
   const auto quiet_flushes=flushes;
-  Advance(ui,state,300);
-  Check(quiet_flushes==flushes,"idle voice page produces no transfers");
+  for(int seconds=30;seconds>0;--seconds) {
+    state.idle_seconds=seconds;
+    for(int i=0;i<25;++i) {
+      state.mic=(i*41+seconds)%285;
+      Advance(ui,state,40);
+    }
+  }
+  Check(quiet_flushes==flushes,"no panel writes for 30s with varying ambient noise");
+  state.idle_seconds=0;
+  Advance(ui,state);
+  const auto speaking_flushes=flushes;
   for(int i=0;i<30;++i) {
     state.mic=(i%2?2400:300);
-    state.idle_seconds=30-i/10;
     Advance(ui,state);
   }
-  Check(flushes>quiet_flushes,"voice meter and countdown still refresh");
+  Check(flushes>speaking_flushes,"meter still responds during speech");
   state.phase=3;state.processing="正在识别";Advance(ui,state);
   state.phase=4;Advance(ui,state);
   state.mic=0;state.idle_seconds=0;state.phase=2;state.processing.clear();
