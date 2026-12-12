@@ -15,6 +15,10 @@ import '../i18n/strings.dart';
 import '../models/knob_models.dart';
 import '../models/binding_policy.dart';
 import '../models/dial_transfer.dart';
+import '../models/instrument.dart';
+
+import 'dart:typed_data';
+
 import '../models/lamp.dart';
 import '../theme.dart';
 
@@ -58,7 +62,7 @@ class AppState extends ChangeNotifier {
     aiRoleId = prefs.getString('ai_role') ?? kAiRoles.first.id;
     aiToneId = prefs.getString('ai_tone') ?? kVoiceTones.first.id;
     autoSpeak = prefs.getBool('auto_speak') ?? true;
-    savedHotspots = prefs.getStringList('saved_hotspots') ?? ['Jeep-CarWiFi'];
+    savedHotspots = prefs.getStringList('saved_hotspots') ?? [];
     campModuleManual = prefs.getBool('camp_module_enabled') ?? false;
     if (demoMode) _startDemoSimulation();
   }
@@ -97,7 +101,33 @@ class AppState extends ChangeNotifier {
   bool voiceBusy = false;
 
   /// 是否显示第 5 个「露营」Tab（硬件自动探测到车尾盒 或 用户手动开启）。
-  bool get hasCampModule => campModuleDetected || campModuleManual;
+  bool testBoard = false;
+  bool get hasCampModule =>
+      !testBoard && (campModuleDetected || campModuleManual);
+  bool get vehicleOptions =>
+      demoMode || (isConnected && !testBoard && telemetry.frontBoardLinked);
+  int defaultLightMode = GroupAct.white;
+  bool _browsing = false;
+  late final instrument = Instrument(
+    write: (bytes) => ble!.send(Uint8List.fromList(bytes), reportErrors: true),
+    changed: notifyListeners,
+    feedback: (key) => _toast(s.levelMessage(key)),
+  );
+  void _resetInstrument({bool demo = false}) {
+    instrument.reset(demo: demo);
+    _browsing = false;
+    testBoard = false;
+    defaultLightMode = GroupAct.white;
+    _brightnessLock?.cancel();
+    _brightnessLock = null;
+    _brightnessPending = null;
+    party = false;
+    flashMask = dimMask = chMask = 0;
+    hardwareVoiceOnline = false;
+    wifiStatus = const WifiStatus();
+    wifiScanResults = const [];
+    wifiScanning = false;
+  }
 
   /// 是否连接了经典 v20 纯射灯板（无旋钮与露营模块）。
   bool get isClassicLightOnly =>
@@ -154,6 +184,7 @@ class AppState extends ChangeNotifier {
       _toast(zh ? '已开启模拟演示模式' : 'Demo simulation mode ON');
     } else {
       _stopDemoSimulation();
+      _resetInstrument();
       conn = ConnState.disconnected;
       synced = false;
       campModuleDetected = false;
@@ -166,6 +197,8 @@ class AppState extends ChangeNotifier {
 
   void _startDemoSimulation() {
     _demoTimer?.cancel();
+    _resetInstrument(demo: true);
+    selectedDialId = 0;
     conn = ConnState.connected;
     synced = true;
     deviceVersion = Protocol.fwVersionKnob;
@@ -267,6 +300,8 @@ class AppState extends ChangeNotifier {
     if (demoMode) return;
     conn = c;
     if (c != ConnState.connected) {
+      if (instrument.busy) _toast(s.levelMessage('disconnected'));
+      _resetInstrument();
       if (pendingDialId != null) {
         _dialTransfer.cancel();
         _toast(s.dialDisconnected);
@@ -328,7 +363,9 @@ class AppState extends ChangeNotifier {
   int? _hardwareVoiceTurn;
   String get voiceDisplayText => lastVoiceReply.isNotEmpty
       ? lastVoiceReply
-      : voiceErrorText.isNotEmpty ? voiceErrorText : voiceProcessingText;
+      : voiceErrorText.isNotEmpty
+      ? voiceErrorText
+      : voiceProcessingText;
 
   void _clearHardwareVoice() {
     _hardwareVoiceTurn = null;
@@ -341,10 +378,9 @@ class AppState extends ChangeNotifier {
   // Device text is plain UI text, bounded and stripped of control characters.
   static String? _voiceEventText(Object? value) {
     if (value is! String) return null;
-    final clean = value.replaceAll(
-      RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'),
-      '',
-    ).trim();
+    final clean = value
+        .replaceAll(RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'), '')
+        .trim();
     return String.fromCharCodes(clean.runes.take(512));
   }
 
@@ -396,7 +432,7 @@ class AppState extends ChangeNotifier {
     try {
       if (_credentialDevice != did) await _loadBinding(did);
       if (peripheral != ble?.deviceId || !isConnected) return;
-      hardwareVoiceOnline = raw['voice_online'] == true;
+
       cloudSetupStatus =
           raw['setup_message'] as String? ?? (zh ? '等待配网' : 'Set up Wi-Fi');
       final nonce = raw['ble_nonce'] as String? ?? '';
@@ -506,27 +542,43 @@ class AppState extends ChangeNotifier {
   // ---- 设备 Notify 消息分发 ----
   void onDeviceMessage(int op, List<int> payload) {
     if (demoMode || _disposed) return;
-    if (op == Protocol.opTelemetry && conn != ConnState.connected) return;
+    if (conn != ConnState.connected) return;
+    if (op == Protocol.opInstrument) {
+      final sample = instrument.receive(payload);
+      if (sample == null) return;
+      telemetry = telemetry.copyWith(
+        rollDeg: sample.roll,
+        pitchDeg: sample.pitch,
+        clearAttitude: sample.roll == null,
+      );
+      notifyListeners();
+      return;
+    }
     if (op == Protocol.opVoiceEvent) {
       try {
         final event = jsonDecode(utf8.decode(payload));
         if (event is! Map<String, dynamic>) return;
         final text = _voiceEventText(event['text']);
         final kind = event['event'];
-        if (kind == 'processing' || kind == 'stt' ||
-            kind == 'reply' || kind == 'error') {
+        if (kind == 'processing' ||
+            kind == 'stt' ||
+            kind == 'reply' ||
+            kind == 'error') {
           if (text == null) return;
           final turn = event['turn'];
           if (turn != null && (turn is! int || turn < 0)) return;
           if (turn is int) {
-            if (_hardwareVoiceTurn != null && turn < _hardwareVoiceTurn!) return;
+            if (_hardwareVoiceTurn != null && turn < _hardwareVoiceTurn!) {
+              return;
+            }
             if (turn != _hardwareVoiceTurn) {
               _clearHardwareVoice();
               _hardwareVoiceTurn = turn;
             }
           } else if (_hardwareVoiceTurn == null &&
-              (kind == 'stt' || (kind == 'processing' &&
-                  (event['stage'] == 'asr' || text == '正在识别')))) {
+              (kind == 'stt' ||
+                  (kind == 'processing' &&
+                      (event['stage'] == 'asr' || text == '正在识别')))) {
             // Older firmware: only STT / initial ASR starts a fresh context.
             _clearHardwareVoice();
           }
@@ -553,9 +605,7 @@ class AppState extends ChangeNotifier {
           unawaited(_completeBinding(event));
         }
         if (event['event'] == 'pairing_required') {
-          _toast(
-            s.allowNewPhoneHint,
-          );
+          _toast(s.allowNewPhoneHint);
         } else if (event['event'] == 'error') {
           if (text == null) return;
           voiceProcessingText = '';
@@ -593,7 +643,11 @@ class AppState extends ChangeNotifier {
         flashMask = st.flashMask & kGroupsAll;
         dimMask = st.dimMask & kGroupsAll;
         party = st.party;
-        brightness = st.brightness;
+        if (st.brightness == _brightnessPending) {
+          _brightnessPending = null;
+          _brightnessLock?.cancel();
+        }
+        if (_brightnessPending == null) brightness = st.brightness;
         boards = st.boards;
         synced = true;
         reportCount++;
@@ -602,7 +656,19 @@ class AppState extends ChangeNotifier {
       case Protocol.opTelemetry:
         final t = TelemetryPacket.parse(payload);
         if (t == null) return;
+        testBoard = t.testBoard ?? testBoard;
+        if (t.instrument) instrument.supported = true;
+        hardwareVoiceOnline = t.voiceOnline ?? hardwareVoiceOnline;
+        if (t.mode != null && t.mode! >= 1 && t.mode! <= 4) {
+          defaultLightMode = t.mode!;
+        }
+        if (t.dialId != null && (!_browsing || selectedDialId == t.dialId)) {
+          selectedDialId = t.dialId!;
+          _browsing = false;
+        }
         telemetry = telemetry.copyWith(
+          clearAttitude: t.clearAttitude,
+          clearBattery: t.clearBattery,
           batteryPct: t.batteryPct,
           charging: t.charging,
           vehicleBatteryMv: t.vehicleMv,
@@ -622,7 +688,7 @@ class AppState extends ChangeNotifier {
         if (t.parked != null) {
           camp = camp.copyWith(parked: t.parked);
         }
-        // Telemetry updates the device's display, never the user's preview.
+        // Only a matching rendered dial completes a pending transfer.
         if (t.dialId != null && conn == ConnState.connected) {
           _dialTransfer.acknowledge(t.dialId!);
         }
@@ -798,7 +864,17 @@ class AppState extends ChangeNotifier {
   }
 
   // ---- 灯光操作 ----
+  void setLightMode(int act) {
+    if (!instrument.supported) return;
+    var groups = 0;
+    for (final g in kGroups) {
+      if (isGroupLit(g.id)) groups |= 1 << g.id;
+    }
+    applyGroups(groups, act);
+  }
+
   void applyGroups(int groups, int act) {
+    if (act >= 1 && act <= 4) defaultLightMode = act;
     party = false;
     for (var g = 0; g < kGroupCount; g++) {
       if (((groups >> g) & 1) == 0) continue;
@@ -848,12 +924,15 @@ class AppState extends ChangeNotifier {
   void toggleCh(int ch) {
     final on = !isChOn(ch);
     _setMask(on ? (chMask | (1 << ch)) : (chMask & ~(1 << ch)));
+    flashMask &= ~(1 << (ch ~/ 4));
+    dimMask &= ~(1 << (ch ~/ 4));
     notifyListeners();
     if (!demoMode) ble?.send(Protocol.channel(ch, on));
   }
 
   void setChMask(int mask) {
     _setMask(mask);
+    flashMask = dimMask = 0;
     notifyListeners();
     if (!demoMode) ble?.send(Protocol.chMask(chMask));
   }
@@ -864,6 +943,10 @@ class AppState extends ChangeNotifier {
   void toggleGroup(LampGroup g) {
     if (isGroupLit(g.id) && !party) {
       applyGroups(1 << g.id, GroupAct.off);
+      return;
+    }
+    if (instrument.supported) {
+      applyGroups(1 << g.id, defaultLightMode);
       return;
     }
     var act = GroupAct.white;
@@ -877,9 +960,19 @@ class AppState extends ChangeNotifier {
     applyGroups(1 << g.id, act);
   }
 
+  int? _brightnessPending;
+  Timer? _brightnessLock;
   DateTime _lastBrightSend = DateTime.fromMillisecondsSinceEpoch(0);
   void setBrightness(int duty, {bool commit = false}) {
     final v = duty.clamp(0, 100);
+    if (!demoMode && isConnected) {
+      _brightnessPending = v;
+      _brightnessLock?.cancel();
+      _brightnessLock = Timer(const Duration(seconds: 2), () {
+        _brightnessPending = null;
+        ble?.send(Protocol.query());
+      });
+    }
     if (v != brightness) {
       brightness = v;
       notifyListeners();
@@ -897,7 +990,7 @@ class AppState extends ChangeNotifier {
   void togglePower() {
     if (allDark) {
       final sec = isSectionPresent(kSectionMain) ? kSectionMain : kSectionAux;
-      applySection(sec, GroupAct.drl);
+      applySection(sec, instrument.supported ? defaultLightMode : GroupAct.drl);
     } else {
       applyGroups(kGroupsAll, GroupAct.off);
     }
@@ -913,16 +1006,21 @@ class AppState extends ChangeNotifier {
   void calibrateImu() {
     if (demoMode) {
       telemetry = telemetry.copyWith(rollDeg: 0.0, pitchDeg: 0.0);
+      instrument.result = 'demo';
       notifyListeners();
-    } else {
-      ble?.send(Protocol.calibrateImu());
+      return;
     }
-    _toast(s.calibrateDone);
+    if (!isConnected || ble?.notifyReady != true || !instrument.supported) {
+      _toast(s.dialConnectFirst);
+      return;
+    }
+    instrument.level();
   }
 
   // ---- 表盘切换 ----
   void previewDial(int id) {
     if (!kDialThemes.any((d) => d.id == id)) return;
+    _browsing = id != telemetry.activeDialId;
     selectedDialId = id;
     notifyListeners();
   }
@@ -931,11 +1029,14 @@ class AppState extends ChangeNotifier {
     if (_disposed || !kDialThemes.any((d) => d.id == id)) return;
     if (pendingDialId != null) return;
     if (!demoMode &&
-        (!isConnected || ble?.isConnected != true || ble?.notifyReady != true)) {
+        (!isConnected ||
+            ble?.isConnected != true ||
+            ble?.notifyReady != true)) {
       _toast(s.dialConnectFirst);
       return;
     }
     selectedDialId = id;
+    _browsing = !demoMode;
     if (demoMode) {
       telemetry = telemetry.copyWith(activeDialId: id);
       _toast(zh ? '已切换演示表盘' : 'Demo dial changed');
@@ -952,9 +1053,8 @@ class AppState extends ChangeNotifier {
   void _onDialTransferFinished(int id, DialTransferResult result) {
     final d = kDialThemes.firstWhere((e) => e.id == id);
     _toast(switch (result) {
-      DialTransferResult.confirmed => zh
-          ? '旋钮已显示表盘：${d.nameZh}'
-          : 'Knob is displaying: ${d.nameEn}',
+      DialTransferResult.confirmed =>
+        zh ? '旋钮已显示表盘：${d.nameZh}' : 'Knob is displaying: ${d.nameEn}',
       DialTransferResult.timedOut => s.dialTimedOut,
       DialTransferResult.sendFailed => s.dialSendFailed,
     });
@@ -1351,11 +1451,11 @@ class AppState extends ChangeNotifier {
   }
 
   /// 模拟一条自然语言语音控灯并联动真实灯光状态 + 额度扣减。
-  void simulateVoiceCommand(
-    String phrase,
-    VoidCallback lightAction,
-    String reply,
-  ) {
+  void runShortcut(String phrase, VoidCallback lightAction, String reply) {
+    if (!demoMode) {
+      unawaited(sendVoiceText(phrase.replaceAll(RegExp('[“”]'), '')));
+      return;
+    }
     lastVoiceTranscript = phrase;
     voiceProcessingText = '';
     voiceErrorText = '';
@@ -1461,9 +1561,9 @@ class AppState extends ChangeNotifier {
       }
     } catch (e) {
       lastVoiceReply = zh
-          ? '连接 FastAPI 后台失败，请在「设备」页检查服务器地址（$e）'
-          : 'Backend unreachable — check server URL in Device tab ($e)';
-      _toast(zh ? '云端 AI 请求失败，请检查后台地址' : 'Cloud AI request failed');
+          ? '请检查网络及设备绑定状态'
+          : 'Check your network and device binding.';
+      _toast(zh ? '云端 AI 请求失败，请检查网络' : 'Cloud AI request failed');
     } finally {
       voiceBusy = false;
       notifyListeners();
@@ -1542,6 +1642,8 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    instrument.reset();
+    _brightnessLock?.cancel();
     _dialTransfer.cancel();
     _speechGeneration++;
     _stopDemoSimulation();

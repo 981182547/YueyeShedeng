@@ -34,11 +34,14 @@ class Protocol {
 
   // ---- 旋钮扩展指令（App -> 设备） ----
   static const opSetSensor = 0x22; // [autoLight, dayDuty, luxHi, luxLo, rainAmber, autoScreen, scrBright, strobeSpeed]
+  static const opAdjustment = 0x23;
+  static const opInstrument = 0x24;
   static const opWifiScan = 0x30; // [] 触发 ESP32-S3 扫描周围 2.4G Wi-Fi
   static const opWifiConnect = 0x32; // UTF-8 JSON: {"ssid":"...","pwd":"..."}
   static const opSetDial = 0x34; // [dialId 0..5]，渲染完成由 0x21 的 dial 确认
   static const opOtaStart = 0x35; // UTF-8 URL (空表示使用后台默认最新)
-  static const opCalibrateImu = 0x37; // [] 六轴姿态仪一键水平归零
+  static const opCalibrateImu =
+      0x37; // [request id, uint32 big endian] 六轴姿态仪一键水平归零
   static const opPairFront = 0x38; // [] 触发车内 S3 与前舱 C3 BLE 配对
   static const opSetAiConfig = 0x39; // UTF-8 JSON: {"enabled":true,"role":"...","tone":"...","memory":true}
 
@@ -101,7 +104,7 @@ class Protocol {
     cfg.luxThreshold & 0xFF,
     cfg.rainAmberEnabled ? 1 : 0,
     cfg.autoScreenDim ? 1 : 0,
-    cfg.screenBrightness.clamp(10, 100),
+    cfg.screenBrightness.clamp(5, 100),
     cfg.strobeSpeed.clamp(0, 2),
   ]);
 
@@ -114,13 +117,22 @@ class Protocol {
     RangeError.checkValueInInterval(dialId, 0, 5, 'dialId');
     return frame(opSetDial, [dialId]);
   }
+
   static Uint8List voiceServer(String url, String token) =>
       jsonFrame(opSetVoiceServer, {'url': url, 'token': token});
 
   static Uint8List otaStart([String url = '']) =>
       frame(opOtaStart, utf8.encode(url));
 
-  static Uint8List calibrateImu() => frame(opCalibrateImu, const []);
+  static Uint8List calibrateImu(int request) => frame(opCalibrateImu, [
+    request >> 24,
+    (request >> 16) & 255,
+    (request >> 8) & 255,
+    request & 255,
+  ]);
+
+  static Uint8List adjust(int channel, int value) =>
+      frame(opAdjustment, [channel, value.clamp(channel == 1 ? 5 : 0, 100)]);
 
   static Uint8List pairFrontBoard() => frame(opPairFront, const []);
 
@@ -201,6 +213,12 @@ class TelemetryPacket {
   final double? roll;
   final double? pitch;
   final int? dialId;
+  final bool? testBoard;
+  final bool? voiceOnline;
+  final bool instrument;
+  final bool clearBattery;
+  final bool clearAttitude;
+  final int? mode;
   final int? lux;
   final bool? night;
   final bool? rain;
@@ -219,6 +237,12 @@ class TelemetryPacket {
     this.roll,
     this.pitch,
     this.dialId,
+    this.testBoard,
+    this.voiceOnline,
+    this.instrument = false,
+    this.clearBattery = false,
+    this.clearAttitude = false,
+    this.mode,
     this.lux,
     this.night,
     this.rain,
@@ -233,6 +257,12 @@ class TelemetryPacket {
       if (raw is! Map<String, dynamic>) return null;
       final dial = raw['dial'];
       return TelemetryPacket(
+        testBoard: raw['test'] as bool?,
+        voiceOnline: raw['voice_online'] as bool?,
+        instrument: raw['instrument'] == 1,
+        clearBattery: raw.containsKey('bat') && raw['bat'] == null,
+        clearAttitude: raw['imu'] == false,
+        mode: raw['mode'] as int?,
         batteryPct: (raw['bat'] as num?)?.toInt(),
         charging: raw['chg'] is bool ? raw['chg'] as bool : null,
         vehicleMv: (raw['vmv'] as num?)?.toInt(),

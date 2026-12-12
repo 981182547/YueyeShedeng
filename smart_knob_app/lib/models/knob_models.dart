@@ -18,7 +18,6 @@ class DialTheme {
   final String tagZh;
   final String tagEn;
   final Color accent;
-  final bool isCloud;
 
   const DialTheme({
     required this.id,
@@ -28,7 +27,6 @@ class DialTheme {
     required this.tagZh,
     required this.tagEn,
     required this.accent,
-    this.isCloud = false,
   });
 
   String name(bool zh) => zh ? nameZh : nameEn;
@@ -41,18 +39,18 @@ const List<DialTheme> kDialThemes = [
     style: DialStyle.gauge,
     nameZh: '越野姿态仪',
     nameEn: 'Off-Road Gauge',
-    tagZh: '坡度 · 电压',
-    tagEn: 'Tilt · Volt',
-    accent: Color(0xFF38BDF8),
+    tagZh: '侧倾与俯仰',
+    tagEn: 'Roll & pitch',
+    accent: Color(0xFF62CCF5),
   ),
   DialTheme(
     id: 1,
     style: DialStyle.track,
     nameZh: '赛道极速',
-    nameEn: 'Track RPM',
+    nameEn: 'Track',
     tagZh: '红黑仪表',
     tagEn: 'Sport Red',
-    accent: Color(0xFFFF3B30),
+    accent: Color(0xFFFF6573),
   ),
   DialTheme(
     id: 2,
@@ -61,16 +59,16 @@ const List<DialTheme> kDialThemes = [
     nameEn: 'Classic Amber',
     tagZh: '大号清晰',
     tagEn: 'Bold Dial',
-    accent: Color(0xFFFF9500),
+    accent: Color(0xFFFFB05A),
   ),
   DialTheme(
     id: 3,
     style: DialStyle.spider,
     nameZh: '美漫蛛网',
     nameEn: 'Comic Web',
-    tagZh: '爆闪特效',
-    tagEn: 'Strobe FX',
-    accent: Color(0xFF0EA5E9),
+    tagZh: '双色刻度',
+    tagEn: 'Dual tone',
+    accent: Color(0xFF68B8FF),
   ),
   DialTheme(
     id: 4,
@@ -79,8 +77,7 @@ const List<DialTheme> kDialThemes = [
     nameEn: 'Pure Minimal',
     tagZh: '低耗清晰',
     tagEn: 'Clean OLED',
-    accent: Color(0xFF34D399),
-    isCloud: true,
+    accent: Color(0xFF75DDBD),
   ),
   DialTheme(
     id: 5,
@@ -89,8 +86,7 @@ const List<DialTheme> kDialThemes = [
     nameEn: 'Camp Aurora',
     tagZh: '露营氛围',
     tagEn: 'Ambient',
-    accent: Color(0xFFA78BFA),
-    isCloud: true,
+    accent: Color(0xFFBCACF7),
   ),
 ];
 
@@ -101,7 +97,7 @@ class SensorConfig {
   final int luxThreshold;      // 昼夜切换光照阈值 10~2000 lux
   final bool rainAmberEnabled; // 检测到下雨自动切氛围黄光
   final bool autoScreenDim;    // 车内圆屏随光敏自动调节背光
-  final int screenBrightness;  // 手动屏幕亮度 10~100%
+  final int screenBrightness;  // 手动屏幕亮度 5~100%
   final int strobeSpeed;       // 爆闪节奏：0=慢 1=标准三连闪 2=快闪
   final bool isNight;          // 实时：当前是否判定为夜间
   final bool isRaining;        // 实时：当前是否检测到下雨
@@ -328,12 +324,14 @@ class KnobTelemetry {
     double? rollDeg,
     double? pitchDeg,
     int? activeDialId,
+    bool clearAttitude = false,
+    bool clearBattery = false,
     String? knobFw,
     String? frontFw,
     String? rearFw,
   }) =>
       KnobTelemetry(
-        batteryPct: batteryPct ?? this.batteryPct,
+        batteryPct: clearBattery ? null : batteryPct ?? this.batteryPct,
         charging: charging ?? this.charging,
         // Drop stale samples as soon as the front link goes away.
         vehicleBatteryMv: (frontBoardLinked ?? this.frontBoardLinked)
@@ -342,8 +340,8 @@ class KnobTelemetry {
         frontBoardLinked: frontBoardLinked ?? this.frontBoardLinked,
         rearBoardLinked: rearBoardLinked ?? this.rearBoardLinked,
         capabilities: capabilities ?? this.capabilities,
-        rollDeg: rollDeg ?? this.rollDeg,
-        pitchDeg: pitchDeg ?? this.pitchDeg,
+        rollDeg: clearAttitude ? null : rollDeg ?? this.rollDeg,
+        pitchDeg: clearAttitude ? null : pitchDeg ?? this.pitchDeg,
         activeDialId: activeDialId ?? this.activeDialId,
         knobFw: knobFw ?? this.knobFw,
         frontFw: frontFw ?? this.frontFw,

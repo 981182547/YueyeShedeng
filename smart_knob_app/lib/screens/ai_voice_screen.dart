@@ -40,7 +40,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
     final zh = state.zh;
     final q = state.aiQuota;
     final onlineAi =
-        state.aiEnabled && state.wifiStatus.state == WifiConnState.connected;
+        state.aiEnabled && (state.demoMode || state.hardwareVoiceOnline);
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
@@ -129,7 +129,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                         : Icons.memory_rounded,
                     text: onlineAi
                         ? (zh ? '云端大模型在线' : 'Cloud AI Ready')
-                        : (zh ? '离线 CI1302 待命' : 'Offline CI1302'),
+                        : (zh ? '圆屏语音未连接' : 'Device voice offline'),
                     color: onlineAi ? AppColors.online : AppColors.amber,
                   ),
                 ],
@@ -174,8 +174,8 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                 children: [
                   _VoiceChip(
                     label: zh ? '进营地只留氛围灯' : 'Camp ambient only',
-                    onTap: () => state.simulateVoiceCommand(
-                      zh ? '“小北同学，进营地了只留氛围灯”' : '“Camp mode, ambient only”',
+                    onTap: () => state.runShortcut(
+                      zh ? '“进营地了只留氛围灯”' : '“Camp mode, ambient only”',
                       () => state.applyGroups(kGroupsAll, GroupAct.ambient),
                       zh
                           ? '好的，已切换全部 8 组为暖黄氛围灯。'
@@ -184,8 +184,8 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   ),
                   _VoiceChip(
                     label: zh ? '顶灯调暗到 50%' : 'Roof lights 50%',
-                    onTap: () => state.simulateVoiceCommand(
-                      zh ? '“小北同学，顶灯调暗到 50%”' : '“Dim roof lights to 50%”',
+                    onTap: () => state.runShortcut(
+                      zh ? '“顶灯调暗到 50%”' : '“Dim roof lights to 50%”',
                       () {
                         state.setBrightness(50, commit: true);
                         state.applyGroups(1 << 3, GroupAct.white);
@@ -197,8 +197,8 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   ),
                   _VoiceChip(
                     label: zh ? '打开娱乐模式' : 'Start party mode',
-                    onTap: () => state.simulateVoiceCommand(
-                      zh ? '“小北同学，打开娱乐模式”' : '“Enable party mode”',
+                    onTap: () => state.runShortcut(
+                      zh ? '“打开娱乐模式”' : '“Enable party mode”',
                       () {
                         if (!state.party) state.toggleParty();
                       },
@@ -209,8 +209,8 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   ),
                   _VoiceChip(
                     label: zh ? '全部关闭' : 'Turn all off',
-                    onTap: () => state.simulateVoiceCommand(
-                      zh ? '“小北同学，把射灯全关了”' : '“Turn off all lights”',
+                    onTap: () => state.runShortcut(
+                      zh ? '“把射灯全关了”' : '“Turn off all lights”',
                       state.allOff,
                       zh ? '已关闭全部外置射灯。' : 'All external lights turned off.',
                     ),
@@ -218,8 +218,8 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   if (state.hasCampModule)
                     _VoiceChip(
                       label: zh ? '打开帐篷控制' : 'Open camp gear',
-                      onTap: () => state.simulateVoiceCommand(
-                        zh ? '“小北同学，准备展开车顶帐篷”' : '“Open roof tent controls”',
+                      onTap: () => state.runShortcut(
+                        zh ? '“准备展开车顶帐篷”' : '“Open roof tent controls”',
                         () => state.onNavigateTab?.call(1),
                         zh ? '已切至露营控制页，请确认周围无障碍物后长按操作。' : 'Switched to Camp tab — check clearance and hold to jog.',
                       ),

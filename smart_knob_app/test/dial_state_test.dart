@@ -1,6 +1,4 @@
-import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +8,8 @@ import 'package:smart_knob_app/ble/ble_manager.dart';
 import 'package:smart_knob_app/ble/protocol.dart';
 import 'package:smart_knob_app/i18n/strings.dart';
 import 'package:smart_knob_app/models/knob_models.dart';
+import 'package:smart_knob_app/models/lamp.dart';
+import 'package:smart_knob_app/screens/device_screen.dart';
 import 'package:smart_knob_app/screens/ai_voice_screen.dart';
 import 'package:smart_knob_app/screens/dials_screen.dart';
 import 'package:smart_knob_app/state/app_state.dart';
@@ -75,8 +75,8 @@ void main() {
           jsonEncode({
             'event': event,
             'text': text,
-            if (turn != null) 'turn': turn,
-            if (stage != null) 'stage': stage,
+            'turn': ?turn,
+            'stage': ?stage,
           }),
         ),
       );
@@ -99,6 +99,163 @@ void main() {
   tearDown(() async {
     state.dispose();
     await Future<void>.delayed(Duration.zero);
+  });
+
+  void sample([Map<String, Object?> fields = const {}]) {
+    state.onDeviceMessage(
+      Protocol.opInstrument,
+      utf8.encode(
+        jsonEncode({
+          'imu': true,
+          'roll': 8.2,
+          'pitch': -4.2,
+          'scr': 100,
+          'vol': 100,
+          'req': 0,
+          'level': 'ready',
+          ...fields,
+        }),
+      ),
+    );
+  }
+
+  int requestId() =>
+      ByteData.sublistView(Uint8List.fromList(ble.writes.last)).getUint32(4);
+
+  test(
+    'level requires matching request, stationary capture and saved reference',
+    () {
+      sample();
+      final inst = state.instrument;
+      state.calibrateImu();
+      expect(ble.writes.single.take(4), [0xa5, 0x37, 0, 4]);
+      final id = requestId();
+      expect(id, greaterThan(0));
+      sample({'req': id + 1, 'level': 'saved'});
+      expect(inst.busy, isTrue);
+      expect(state.telemetry.rollDeg, 8.2);
+      state.calibrateImu();
+      expect(ble.writes, hasLength(1));
+      sample({'req': id, 'level': 'moving'});
+      expect(inst.busy, isFalse);
+      expect(inst.result, 'moving');
+      expect(state.telemetry.rollDeg, 8.2);
+      state.calibrateImu();
+      sample({'req': requestId(), 'level': 'sampling'});
+      expect(inst.busy, isTrue);
+      sample({'req': requestId(), 'level': 'saved', 'roll': 0, 'pitch': 0});
+      expect(inst.busy, isFalse);
+      expect(inst.result, 'saved');
+      expect(toasts.last, state.s.levelMessage('saved'));
+      expect(state.telemetry.rollDeg, 0);
+      sample({'imu': false});
+      expect(state.telemetry.hasAttitude, isFalse);
+    },
+  );
+
+  test('screen calibration, full volume, mute and independent slider confirmations', () {
+    sample({'req': 0xffffffff, 'level': 'sampling'});
+    final inst = state.instrument;
+    expect(inst.busy, isTrue);
+    sample({'req': 0xffffffff, 'level': 'saved'});
+    expect(inst.result, 'saved');
+    expect(inst.value(2), 100);
+    expect(inst.value(1), 100);
+    inst.adjust(1, 0, demo: false);
+    inst.adjust(2, 0, demo: false);
+    expect(ble.writes, [
+      [0xa5, 0x23, 0, 2, 1, 5],
+      [0xa5, 0x23, 0, 2, 2, 0],
+    ]);
+    sample({'scr': 5});
+    expect(inst.pending(1), isFalse);
+    expect(inst.pending(2), isTrue);
+    expect(inst.value(2), 0);
+    sample({'scr': 48, 'vol': 0});
+    expect(inst.pending(2), isFalse);
+    expect(inst.value(1), 48);
+    sample({'roll': 900, 'vol': 88});
+    expect(inst.value(2), 0);
+    sample();
+    expect(inst.value(2), 100);
+    state.calibrateImu();
+    state.setConn(ConnState.disconnected);
+    expect(inst.busy, isFalse);
+    expect(inst.supported, isFalse);
+    expect(toasts.last, state.s.levelMessage('disconnected'));
+    expect(inst.value(2), isNull);
+    sample();
+    expect(inst.value(2), isNull);
+  });
+
+  testWidgets(
+    'failed settings roll back and late level result cannot confirm',
+    (tester) async {
+      sample();
+      state.instrument.adjust(2, 40, demo: false);
+      state.calibrateImu();
+      final id = requestId();
+      await tester.pump(const Duration(seconds: 6));
+      expect(state.instrument.result, 'timeout');
+      expect(state.instrument.value(2), 100);
+      sample({'req': id, 'level': 'saved'});
+      expect(state.instrument.result, 'timeout');
+    },
+  );
+
+  test(
+    'OJoy follows local dial, lamp mode, battery and voice availability',
+    () {
+      state.campModuleManual = true;
+      telemetry({
+        'test': true,
+        'dial': 3,
+        'mode': 3,
+        'instrument': 1,
+        'bat': 70,
+        'voice_online': true,
+      });
+      expect(state.selectedDialId, 3);
+      expect(state.hardwareVoiceOnline, isTrue);
+      expect(state.hasCampModule, isFalse);
+      expect(state.vehicleOptions, isFalse);
+      state.toggleGroup(kGroups.first);
+      expect(ble.writes.last, [0xa5, 0x16, 0, 2, 1, 3]);
+      state.setLightMode(GroupAct.drl);
+      expect(ble.writes.last, [0xa5, 0x16, 0, 2, 1, 2]);
+      expect(state.groupAct(0), GroupAct.drl);
+      state.applySection(kSectionMain, GroupAct.dim);
+      expect(state.groupAct(1), GroupAct.dim);
+      state.toggleCh(0);
+      expect(state.isGroupDim(0), isFalse);
+      state.setChMask(0);
+      state.setLightMode(GroupAct.ambient);
+      expect(state.allDark, isTrue);
+      expect(ble.writes.last, [0xa5, 0x16, 0, 2, 0, 3]);
+      telemetry({'test': true, 'dial': 4, 'bat': null, 'voice_online': false});
+      expect(state.selectedDialId, 4);
+      expect(state.hardwareVoiceOnline, isFalse);
+      expect(state.telemetry.batteryPct, isNull);
+    },
+  );
+
+  testWidgets('OJoy settings open calibration instead of vehicle controls', (
+    tester,
+  ) async {
+    telemetry({'test': true, 'kfw': 'ojoy-touch-0.5.0', 'instrument': 1});
+    sample();
+    int? dest;
+    state.onNavigateTab = (i) => dest = i;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: DeviceScreen(state: state)),
+      ),
+    );
+    expect(find.text(state.s.pairFront), findsNothing);
+    expect(find.text(state.s.pairRear), findsNothing);
+    await tester.tap(find.text('ojoy-touch-0.5.0'));
+    expect(dest, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test(

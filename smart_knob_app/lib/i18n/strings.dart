@@ -48,7 +48,7 @@ class S {
   // ── 整组动作 ──────────────────────────────────────
   String get actWhite => zh ? '白光' : 'White';
   String get actDrl => zh ? '日行' : 'DRL';
-  String get actAmbient => zh ? '氛围' : 'Ambient';
+  String get actAmbient => zh ? '黄光' : 'Amber';
   String get actFlash => zh ? '爆闪' : 'Strobe';
   String get actDim => zh ? '微亮' : 'Dim';
   String get actOff => zh ? '关' : 'Off';
@@ -134,28 +134,30 @@ class S {
       : 'Place vehicle photo at assets/images/newcar.png';
 
   // ── 表盘页 ────────────────────────────────────────
-  String get dialPreviewHint => zh
-      ? '拖动下方滑条可模拟旋转旋钮切换灯组'
-      : 'Drag below to simulate rotating the physical knob';
-  String get dialSelectedGroup => zh ? '预览灯组' : 'Preview group';
-  String get dialTestStrobe => zh ? '预览爆闪特效' : 'Preview Strobe FX';
-  String get dialPushBtn => zh ? '同步表盘到车内旋钮' : 'Push Dial to Knob';
-  String get dialGallery => zh ? '表盘主题库（内置 + 云端）' : 'Dial Gallery (Local + Cloud)';
-  String get cloudBadge => zh ? '云端' : 'Cloud';
-  String get screenAndImu => zh ? '屏幕背光与六轴姿态仪' : 'Display & 6-Axis IMU';
-  String get autoScreenDim => zh ? '随环境光自动调背光' : 'Auto screen brightness';
-  String get screenBright => zh ? '手动屏幕亮度' : 'Screen brightness';
-  String get calibrateImu => zh ? '平地一键水平归零' : 'Calibrate Level (0°)';
-  String get calibrateDone => zh ? '已下发姿态仪水平校准指令' : 'IMU level calibration sent';
+  String get dialPushBtn => zh ? '应用到圆屏' : 'Apply to display';
+  String get dialGallery => zh ? '内置表盘' : 'Dial collection';
+  String get screenBright => zh ? '屏幕亮度' : 'Screen brightness';
+  String get calibrateImu => zh ? '水平归零' : 'Set level';
+  String levelMessage(String key) => switch(key) {
+    'sampling' => zh ? '正在调平，请保持静止…' : 'Measuring, keep still…',
+    'saved' => zh ? '水平基准已保存到设备' : 'Level saved on device',
+    'moving' => zh ? '设备晃动，请放稳后重试' : 'Motion detected. Keep still and retry.',
+    'missing' => zh ? '姿态传感器无数据，请检查设备' : 'Motion sensor unavailable',
+    'write_failed' => zh ? '保存失败，仍使用原基准' : 'Save failed. Previous level retained.',
+    'timeout' => zh ? '未收到调平结果，请检查连接后重试' : 'No response. Check the connection.',
+    'failed' => zh ? '调平指令发送失败，请重试' : 'Could not send. Retry.',
+    'disconnected' => zh ? '连接中断，无法确认调平结果' : 'Disconnected before confirmation',
+    'adjustment' => zh ? '未收到设置确认，已显示设备最新值' : 'No confirmation. Showing last device value.',
+    'demo' => zh ? '模拟归零，未写入设备' : 'Simulated level only',
+    _ => zh ? '请停在水平地面，固定设备，归零时保持静止约 1 秒。' : 'Park on level ground. Mount the device and keep still for one second.',
+  };
   String get rollLabel => zh ? '侧倾' : 'ROLL';
   String get pitchLabel => zh ? '俯仰' : 'PITCH';
 
   // ── AI 语音页 ─────────────────────────────────────
-  String get aiOnlineTitle => zh ? '端云双模 AI 语音' : 'Hybrid AI Voice';
-  String get aiOnlineSub => zh
-      ? '有 Wi-Fi 走云端自然语义控灯 · 断网自动切 CI1302 离线词'
-      : 'Cloud AI over Wi-Fi · Auto fallback to offline CI1302';
-  String get wakeupWords => zh ? '唤醒词：小北同学 / Hey Aurora' : 'Wake words: 小北同学 / Hey Aurora';
+  String get aiOnlineTitle => zh ? '圆屏语音' : 'Device voice';
+  String get aiOnlineSub => zh ? '在圆屏点「语音」，按住说话，松开发送' : 'Tap Voice on the device. Hold to talk, release to send.';
+  String get wakeupWords => zh ? '按住说话' : 'Hold to talk';
   String get aiRoleTitle => zh ? 'AI 角色人设' : 'AI Persona';
   String get aiToneTitle => zh ? '播报音色' : 'Voice Tone';
   String get previewTone => zh ? '试听' : 'Preview';
@@ -170,7 +172,7 @@ class S {
   String get expireAt => zh ? '到期日' : 'Expires';
   String get redeemCode => zh ? '兑换激活码' : 'Redeem Code';
   String get viewPlans => zh ? '查看月卡 / 年卡' : 'Plans (Mo/Yr)';
-  String get quickVoiceTest => zh ? '模拟语音控灯测试' : 'Test Voice Command';
+  String get quickVoiceTest => zh ? '快捷指令' : 'Quick commands';
   String get voiceChatHint => zh ? '输入一句话测试云端 AI 与上下文记忆…' : 'Type a command to test cloud AI & memory…';
   String get voiceSend => zh ? '发送' : 'Send';
   String get clearMemory => zh ? '清空记忆' : 'Clear Memory';
@@ -192,9 +194,9 @@ class S {
   String get unlinked => zh ? '未连接' : 'Unlinked';
   String get pairFront => zh ? '配对前舱灯板' : 'Pair Front Board';
   String get pairRear => zh ? '配对车尾电机盒' : 'Pair Rear Motor Box';
-  String get moduleCompatTitle => zh ? '硬件套装适配（双版本兼容）' : 'Hardware Kit Compatibility';
-  String get moduleCompatLightsOnly => zh ? '当前：纯射灯模式（4 Tab 极简界面）' : 'Active: Lights-Only (Clean 4-Tab UI)';
-  String get moduleCompatFull => zh ? '当前：射灯 + 露营机构模式（5 Tab 全功能）' : 'Active: Lights + Camping Gear (5-Tab UI)';
+  String get moduleCompatTitle => zh ? '露营扩展' : 'Hardware Kit Compatibility';
+  String get moduleCompatLightsOnly => zh ? '当前仅显示射灯控制' : 'Lights only';
+  String get moduleCompatFull => zh ? '已启用露营控制' : 'Lights and camping';
   String get moduleCompatSwitch => zh ? '启用露营电机控制（车顶/侧边帐/车尾收缩）' : 'Enable Camping Gear (Roof/Side/Rear)';
   String get moduleCompatSub => zh
       ? '连上车尾电机盒时会自动解锁；纯射灯客户保持关闭即可隐藏露营界面'
@@ -270,7 +272,7 @@ class S {
   String bleScanError(Object e) => zh ? '扫描出错: $e' : 'Scan error: $e';
   String bleScanFailed(Object e) => zh ? '扫描失败: $e' : 'Scan failed: $e';
   String get bleUnsupported => zh ? '此设备不支持蓝牙' : 'Bluetooth unsupported';
-  String get dialWaiting => zh ? '等待旋钮显示回执…' : 'Waiting for knob display…';
+  String get dialWaiting => zh ? '正在应用…' : 'Waiting for knob display…';
   String get dialTimedOut => zh
       ? '未收到旋钮显示回执，请检查设备后重试'
       : 'No display confirmation. Check the knob and retry.';

@@ -54,7 +54,9 @@ jobs:
           dart run tool/test_dial_transfer.dart
 
       - name: 状态与表盘确认回归检查
-        run: flutter test
+        run: |
+          set -o pipefail
+          flutter test -r expanded 2>&1 | tee /tmp/build-tests.log
 
       - name: 编译分 ABI APK
         shell: bash

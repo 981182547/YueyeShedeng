@@ -52,7 +52,10 @@ class LightsScreen extends StatelessWidget {
               ],
               // 状态概览条
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: AppColors.surface,
                   borderRadius: BorderRadius.circular(12),
@@ -65,7 +68,9 @@ class LightsScreen extends StatelessWidget {
                       height: 8,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: state.allDark ? AppColors.offline : state.litColor,
+                        color: state.allDark
+                            ? AppColors.offline
+                            : state.litColor,
                         boxShadow: state.allDark
                             ? null
                             : [
@@ -91,23 +96,30 @@ class LightsScreen extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    if (state.isConnected) ...[
+                    if (tel.vehicleVolts != null) ...[
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 7,
                           vertical: 2.5,
                         ),
                         decoration: BoxDecoration(
-                          color: (tel.vehicleVolts == null ? AppColors.textLo : tel.lowVehicleBattery
-                                  ? AppColors.amber
-                                  : AppColors.online)
-                              .withValues(alpha: 0.14),
+                          color:
+                              (tel.vehicleVolts == null
+                                      ? AppColors.textLo
+                                      : tel.lowVehicleBattery
+                                      ? AppColors.amber
+                                      : AppColors.online)
+                                  .withValues(alpha: 0.14),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          tel.vehicleVolts == null ? '--' : '${tel.vehicleVolts!.toStringAsFixed(1)}V',
+                          tel.vehicleVolts == null
+                              ? '--'
+                              : '${tel.vehicleVolts!.toStringAsFixed(1)}V',
                           style: TextStyle(
-                            color: tel.vehicleVolts == null ? AppColors.textLo : tel.lowVehicleBattery
+                            color: tel.vehicleVolts == null
+                                ? AppColors.textLo
+                                : tel.lowVehicleBattery
                                 ? AppColors.amber
                                 : AppColors.online,
                             fontSize: 11,
@@ -150,6 +162,62 @@ class LightsScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 10),
+
+              if (state.instrument.supported) ...[
+                Row(
+                  children: [
+                    for (final mode in const [
+                      kActWhite,
+                      kActAmbient,
+                      kActDrl,
+                      kActFlash,
+                    ])
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: _PresetButton(
+                            info: mode,
+                            label: actName(s, mode.act),
+                            active:
+                                state.defaultLightMode == mode.act &&
+                                !state.party,
+                            enabled: state.synced,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              state.setLightMode(mode.act);
+                            },
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 9),
+                  child: Text(
+                    state.zh
+                        ? '应用到已亮灯组和下次开灯'
+                        : 'Applies to lit groups and the next switch-on',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppColors.textLo,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+              // 52dp 全宽可拖拽亮度条
+              _BrightnessBar(
+                label: s.brightness,
+                value: state.brightness,
+                enabled:
+                    state.brightnessAdjustable ||
+                    (state.synced &&
+                        state.instrument.supported &&
+                        !state.party),
+                onChanged: (v) => state.setBrightness(v),
+                onCommit: state.commitBrightness,
+              ),
+              const SizedBox(height: 10),
               // 8 组灯 2×4 快捷开关
               GridView.builder(
                 shrinkWrap: true,
@@ -159,12 +227,10 @@ class LightsScreen extends StatelessWidget {
                   crossAxisCount: 2,
                   mainAxisSpacing: 8,
                   crossAxisSpacing: 8,
-                  mainAxisExtent: 46,
+                  mainAxisExtent: 62,
                 ),
-                itemBuilder: (context, i) => _GroupChip(
-                  state: state,
-                  group: kGroups[i],
-                ),
+                itemBuilder: (context, i) =>
+                    _GroupChip(state: state, group: kGroups[i]),
               ),
               const SizedBox(height: 10),
               // 娱乐模式一键开关
@@ -187,7 +253,9 @@ class LightsScreen extends StatelessWidget {
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
-                        color: state.party ? AppColors.accent : AppColors.border,
+                        color: state.party
+                            ? AppColors.accent
+                            : AppColors.border,
                       ),
                     ),
                     child: Row(
@@ -197,14 +265,16 @@ class LightsScreen extends StatelessWidget {
                           height: 34,
                           decoration: BoxDecoration(
                             color: (state.party
-                                    ? AppColors.accent
-                                    : AppColors.surfaceHi),
+                                ? AppColors.accent
+                                : AppColors.surfaceHi),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Icon(
                             Icons.auto_awesome,
                             size: 18,
-                            color: state.party ? Colors.white : AppColors.textLo,
+                            color: state.party
+                                ? Colors.white
+                                : AppColors.textLo,
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -249,8 +319,9 @@ class LightsScreen extends StatelessWidget {
                           child: Text(
                             state.party ? s.on : s.off,
                             style: TextStyle(
-                              color:
-                                  state.party ? Colors.white : AppColors.textLo,
+                              color: state.party
+                                  ? Colors.white
+                                  : AppColors.textLo,
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
                             ),
@@ -262,116 +333,116 @@ class LightsScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 10),
-              // 52dp 全宽可拖拽亮度条
-              _BrightnessBar(
-                label: s.brightness,
-                value: state.brightness,
-                enabled: state.brightnessAdjustable,
-                onChanged: (v) => state.setBrightness(v),
-                onCommit: state.commitBrightness,
-              ),
-              const SizedBox(height: 10),
-              // 智能传感 & 爆闪快捷卡片
-              Container(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.sensors, size: 17, color: AppColors.cyan),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            s.smartSensors,
-                            style: const TextStyle(
-                              color: AppColors.textHi,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
+              if (state.vehicleOptions) ...[
+                // 智能传感 & 爆闪快捷卡片
+                Container(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.sensors,
+                            size: 17,
+                            color: AppColors.cyan,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              s.smartSensors,
+                              style: const TextStyle(
+                                color: AppColors.textHi,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
-                        ),
-                        _StatusPill(
-                          icon: sen.isNight
-                              ? Icons.nightlight_round
-                              : Icons.wb_sunny_rounded,
-                          text:
-                              '${sen.isNight ? s.nightLabel : s.dayLabel} ${sen.currentLux}lx',
-                          color: sen.isNight ? AppColors.cyan : AppColors.amber,
-                        ),
-                        const SizedBox(width: 6),
-                        _StatusPill(
-                          icon: sen.isRaining
-                              ? Icons.water_drop
-                              : Icons.cloud_done_outlined,
-                          text: sen.isRaining ? s.rainLabel : s.dryLabel,
-                          color:
-                              sen.isRaining ? AppColors.amber : AppColors.online,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    _CompactSwitchRow(
-                      title: s.autoLight,
-                      subtitle: '${s.autoLightSub} (${sen.dayDuty}%)',
-                      value: sen.autoLightEnabled,
-                      onChanged: (v) => state.updateSensor(
-                        sen.copyWith(autoLightEnabled: v),
-                      ),
-                    ),
-                    const Divider(height: 8),
-                    _CompactSwitchRow(
-                      title: s.rainAmber,
-                      subtitle: s.rainAmberSub,
-                      value: sen.rainAmberEnabled,
-                      onChanged: (v) => state.updateSensor(
-                        sen.copyWith(rainAmberEnabled: v),
-                      ),
-                    ),
-                    const Divider(height: 10),
-                    Row(
-                      children: [
-                        Text(
-                          s.strobeSpeed,
-                          style: const TextStyle(
-                            color: AppColors.textLo,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                          _StatusPill(
+                            icon: sen.isNight
+                                ? Icons.nightlight_round
+                                : Icons.wb_sunny_rounded,
+                            text:
+                                '${sen.isNight ? s.nightLabel : s.dayLabel} ${sen.currentLux}lx',
+                            color: sen.isNight
+                                ? AppColors.cyan
+                                : AppColors.amber,
                           ),
+                          const SizedBox(width: 6),
+                          _StatusPill(
+                            icon: sen.isRaining
+                                ? Icons.water_drop
+                                : Icons.cloud_done_outlined,
+                            text: sen.isRaining ? s.rainLabel : s.dryLabel,
+                            color: sen.isRaining
+                                ? AppColors.amber
+                                : AppColors.online,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      _CompactSwitchRow(
+                        title: s.autoLight,
+                        subtitle: '${s.autoLightSub} (${sen.dayDuty}%)',
+                        value: sen.autoLightEnabled,
+                        onChanged: (v) => state.updateSensor(
+                          sen.copyWith(autoLightEnabled: v),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Row(
-                            children: [
-                              for (var i = 0; i < 3; i++) ...[
-                                if (i > 0) const SizedBox(width: 6),
-                                Expanded(
-                                  child: _SegmentChip(
-                                    label: s.strobeLabels[i],
-                                    selected: sen.strobeSpeed == i,
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      state.updateSensor(
-                                        sen.copyWith(strobeSpeed: i),
-                                      );
-                                    },
+                      ),
+                      const Divider(height: 8),
+                      _CompactSwitchRow(
+                        title: s.rainAmber,
+                        subtitle: s.rainAmberSub,
+                        value: sen.rainAmberEnabled,
+                        onChanged: (v) => state.updateSensor(
+                          sen.copyWith(rainAmberEnabled: v),
+                        ),
+                      ),
+                      const Divider(height: 10),
+                      Row(
+                        children: [
+                          Text(
+                            s.strobeSpeed,
+                            style: const TextStyle(
+                              color: AppColors.textLo,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Row(
+                              children: [
+                                for (var i = 0; i < 3; i++) ...[
+                                  if (i > 0) const SizedBox(width: 6),
+                                  Expanded(
+                                    child: _SegmentChip(
+                                      label: s.strobeLabels[i],
+                                      selected: sen.strobeSpeed == i,
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        state.updateSensor(
+                                          sen.copyWith(strobeSpeed: i),
+                                        );
+                                      },
+                                    ),
                                   ),
-                                ),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ],
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 10),
+                const SizedBox(height: 10),
+              ],
               // 24 路分路独立控制入口
               OutlinedButton.icon(
                 onPressed: () {
@@ -390,7 +461,11 @@ class LightsScreen extends StatelessWidget {
                     borderRadius: BorderRadius.circular(14),
                   ),
                 ),
-                icon: const Icon(Icons.tune_rounded, size: 18, color: AppColors.cyan),
+                icon: const Icon(
+                  Icons.tune_rounded,
+                  size: 18,
+                  color: AppColors.cyan,
+                ),
                 label: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -402,7 +477,11 @@ class LightsScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    const Icon(Icons.chevron_right, size: 18, color: AppColors.textLo),
+                    const Icon(
+                      Icons.chevron_right,
+                      size: 18,
+                      color: AppColors.textLo,
+                    ),
                   ],
                 ),
               ),
@@ -516,45 +595,42 @@ class _GroupChip extends StatelessWidget {
             ),
             child: Row(
               children: [
-                Container(
-                  width: 21,
-                  height: 21,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: lit ? col : AppColors.surfaceHi,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    '${id + 1}',
-                    style: TextStyle(
-                      color: lit
-                          ? (flashing ? Colors.white : const Color(0xFF0A0C10))
-                          : AppColors.textLo,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
+                Icon(
+                  lit
+                      ? Icons.lightbulb_rounded
+                      : Icons.lightbulb_outline_rounded,
+                  size: 22,
+                  color: lit ? col : AppColors.textLo,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    groupName(s, id),
-                    style: TextStyle(
-                      color: lit ? AppColors.textHi : AppColors.textLo,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  present ? actName(s, act) : s.notFitted,
-                  style: TextStyle(
-                    color: lit ? col : AppColors.textLo.withValues(alpha: 0.7),
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          groupName(s, id),
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textHi,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          present ? actName(s, act) : s.notFitted,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: lit ? col : AppColors.textLo,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -595,7 +671,7 @@ class _BrightnessBar extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, box) {
           return GestureDetector(
-            onTapDown: enabled
+            onTapUp: enabled
                 ? (d) {
                     _update(d.localPosition.dx, box.maxWidth);
                     onCommit();
@@ -604,6 +680,7 @@ class _BrightnessBar extends StatelessWidget {
             onHorizontalDragUpdate: enabled
                 ? (d) => _update(d.localPosition.dx, box.maxWidth)
                 : null,
+            onHorizontalDragCancel: enabled ? onCommit : null,
             onHorizontalDragEnd: enabled ? (_) => onCommit() : null,
             child: Container(
               height: 52,
@@ -640,7 +717,9 @@ class _BrightnessBar extends StatelessWidget {
                         Icon(
                           Icons.wb_sunny_rounded,
                           size: 19,
-                          color: enabled ? AppColors.lightWhite : AppColors.textLo,
+                          color: enabled
+                              ? AppColors.lightWhite
+                              : AppColors.textLo,
                         ),
                         const SizedBox(width: 9),
                         Expanded(
@@ -656,7 +735,9 @@ class _BrightnessBar extends StatelessWidget {
                         Text(
                           '$value%',
                           style: TextStyle(
-                            color: enabled ? AppColors.textHi : AppColors.textLo,
+                            color: enabled
+                                ? AppColors.textHi
+                                : AppColors.textLo,
                             fontSize: 15,
                             fontWeight: FontWeight.w800,
                             fontFeatures: const [FontFeature.tabularFigures()],
@@ -833,7 +914,7 @@ class _PresetRow extends StatelessWidget {
                   sectionName(s, section),
                   style: const TextStyle(
                     color: AppColors.textHi,
-                    fontSize: 11.5,
+                    fontSize: 13,
                     fontWeight: FontWeight.w700,
                   ),
                   maxLines: 1,
@@ -854,7 +935,7 @@ class _PresetRow extends StatelessWidget {
             if (i > 0) const SizedBox(width: 5),
             Expanded(
               child: slots[i] == null
-                  ? const SizedBox(height: 44)
+                  ? const SizedBox(height: 54)
                   : _PresetButton(
                       info: slots[i]!,
                       label: actName(s, slots[i]!.act),
@@ -908,7 +989,7 @@ class _PresetButton extends StatelessWidget {
         onTap: enabled ? onTap : null,
         borderRadius: BorderRadius.circular(10),
         child: Container(
-          height: 44,
+          height: 54,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: bd, width: active ? 1.3 : 1),
@@ -916,13 +997,13 @@ class _PresetButton extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(info.icon, size: 15, color: fg),
+              Icon(info.icon, size: 20, color: fg),
               const SizedBox(height: 2),
               Text(
                 label,
                 style: TextStyle(
                   color: fg,
-                  fontSize: 9.5,
+                  fontSize: 12,
                   fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                 ),
                 maxLines: 1,

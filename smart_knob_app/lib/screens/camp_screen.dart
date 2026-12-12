@@ -252,26 +252,14 @@ class CampScreen extends StatelessWidget {
                             ),
                           ),
                         ),
-                        InkWell(
-                          onTap: () {
+                        TextButton(
+                          onPressed: state.isConnected && state.instrument.supported &&
+                              !state.instrument.busy && tel.hasAttitude ? () {
                             HapticFeedback.selectionClick();
                             state.calibrateImu();
-                          },
-                          borderRadius: BorderRadius.circular(8),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 3,
-                            ),
-                            child: Text(
-                              zh ? '归零' : 'Zero',
-                              style: const TextStyle(
-                                color: AppColors.cyan,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
+                          } : null,
+                          child: Text(state.instrument.busy ?
+                              (zh ? '调平中' : 'Measuring') : s.calibrateImu),
                         ),
                       ],
                     ),

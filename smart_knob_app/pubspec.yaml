@@ -2,7 +2,7 @@ name: smart_knob_app
 description: "车载智能语音旋钮 2.0 配套应用"
 publish_to: 'none'
 
-version: 1.0.5+6
+version: 1.1.0+7
 
 environment:
   sdk: ^3.13.0
@@ -32,6 +32,7 @@ flutter:
     # 2.0 的车图。只声明这一张 —— 同目录里 4 组版留下的 car.png 不会被打进安装包。
     # 换图的话改这里，再按新图重新量 lib/models/lamp.dart 里的灯位坐标。
     - assets/images/newcar.png
+    - assets/dials/
     # assets/icon/ 不用声明：那张图只是生成启动图标的原料，
     # 声明了反而会白白打进 APK 里多占 1.4MB。
 

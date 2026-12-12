@@ -1,4 +1,11 @@
-> 当前联调版本：1.0.5+6。表盘发送等待真实设备完成渲染后通过 telemetry.dial 确认，8 秒未确认则超时；断开取消等待。真实设备未上报的电量/姿态、未连接前舱的电压显示未知，Demo 保留演示数据。更换手机请在旋钮屏幕「设置」中选择「允许新手机」。尚需实板验收。
+## OJoy 联调版 1.1.0+7 · 圆屏固件 0.5.0
+
+1. 在设备页连接 Aurora-Knob-OJoy。出现换机提示时，在圆屏的「设置」中确认「允许新手机」。设备通过蓝牙直接回传姿态、亮度和音量，调平不用联网。
+2. 在「表盘」左右滑动预览或点选主题，点击「应用到圆屏」。以设备完成绘制后回报的表盘为准，8 秒无回报会提示超时。直接在圆屏滑动时，手机跟随显示。正在预览时可点「查看当前表盘」恢复跟随。
+3. 车辆停在水平地面，固定设备，在「表盘 → 姿态调平」点「水平归零」并保持静止约 1 秒。也可以在圆屏设置中归零。只在设备采样稳定、保存成功后才更新水平基准。晃动或写入失败时保留原值。重启后检查同一位置的读数。
+4. 在「表盘 → 屏幕与声音」分别来回拖动屏幕亮度（5% 至 100%）和音量（0% 至 100%）。松手后等待回传，从圆屏反向调整再看手机。未确认时 3 秒后显示最近一次上报的值。
+5. 测试板只模拟灯光，实际没有前舱、雨滴光敏、车尾控制和无线升级。控灯页切换白光、黄光、日行或爆闪，会应用到已亮灯组和下次点亮的灯组。全灭时只记住选择。
+6. 表盘底图由固件自带的 LVGL 渲染程序生成。运行 `spotlight_ojoy/tools/test_ui_host.ps1` 后把 `tools/host_screenshots/dial_*.png` 复制到 App 的 `assets/dials/`。中文标题与实体圆屏一致。
 
 # SPOTLIGHT 2.0 — 车载智能语音旋钮配套 App
 
@@ -15,7 +22,7 @@
 ## 快速联调说明
 
 - **默认真实硬件模式（`demoMode = false`）**：启动后自动回连上次绑定设备，点击顶栏蓝牙状态胶囊可扫描并连接 `Aurora-Knob*` 或兼容的 `OffRoad-Light*`（Nordic UART Service）。
-- **一键模拟演示模式**：无硬件时点击顶栏 `演示 / Demo` 胶囊（或在「设备」页 / 蓝牙弹窗内开启），可在本地仿真 8 组控灯、六轴坡度摆动、圆屏表盘旋转、2.4G Wi-Fi 配网、OTA 升级进度条及 AI 语音控灯联动。
+- **一键模拟演示模式**：无硬件时在「设备」页或蓝牙弹窗内开启，可在本地仿真 8 组控灯、六轴坡度摆动、圆屏表盘旋转、2.4G Wi-Fi 配网、OTA 升级进度条及 AI 语音控灯联动。
 - **双语切换**：顶栏右上角 `EN / 中` 实时切换。
 
 ## 蓝牙 BLE 协议（0xA5 帧）
@@ -37,12 +44,13 @@
 | `0x15` | `opQuery` | 空 | 查询当前灯光状态（触发设备回 `0x20`） |
 | `0x16` | `opGroupSet` | `[groups, act]`（2 B） | 整组动作：`0`=关、`1`=白光、`2`=日行、`3`=氛围、`4`=爆闪、`5`=微亮 |
 | `0x17` | `opParty` | `[on]`（1 B） | 娱乐模式（8 组轮流爆闪）开关 |
+| `0x23` | `opAdjustment` | [通道, 百分比] | 1 屏幕亮度，2 扬声器音量 |
 | `0x22` | `opSetSensor` | `[autoLight, dayDuty, luxHi, luxLo, rainAmber, autoScreen, scrBright, strobeSpeed]`（8 B） | 光敏/雨滴/屏幕背光/爆闪节奏（`0`=慢、`1`=三连闪、`2`=快） |
 | `0x30` | `opWifiScan` | 空 | 触发 ESP32-S3 扫描周围 2.4G Wi-Fi 热点 |
 | `0x32` | `opWifiConnect` | UTF-8 JSON `{"ssid":"...","pwd":"..."}` | 下发热点凭证 |
 | `0x34` | `opSetDial` | `[dialId]`（1 B，`0~5`） | 请求切换圆屏表盘；仅在设备完成渲染并通过 `0x21` 上报匹配的 `dial` 后确认成功，BLE 写入完成不算显示回执 |
 | `0x35` | `opOtaStart` | UTF-8 URL（可空） | 通知旋钮通过 Wi-Fi 拉取固件 OTA |
-| `0x37` | `opCalibrateImu` | 空 | QMI8658 六轴姿态仪水平归零校准 |
+| `0x37` | `opCalibrateImu` | 4 字节大端请求编号 | 水平归零，通过 0x24 相同 req 确认结果。0xffffffff 用于圆屏发起的校准 |
 | `0x38` | `opPairFront` | 空 | 通知车内 S3 搜索配对前舱 C3 BLE 灯控板 |
 | `0x39` | `opSetAiConfig` | UTF-8 JSON `{"enabled":true,"role":"copilot","tone":"zh_male_steady","memory":true}` | 同步 AI 开关、人设、音色与长期记忆 |
 | `0x40` | `opMotorJog` | `[ch, dir]`（2 B：`ch` 0=车顶帐篷/1=侧边帐/2=车尾收缩；`dir` 0=停/1=展开/2=收回） | 按住点动心跳指令（App 按住每 350ms 续发，松手发 `dir=0`；固件建议超时 600ms 自动急停） |
@@ -55,6 +63,7 @@
 |----|------|-------------|------|
 | `0x20` | `opStatus` | `[party, flash, dim, bright, ver, m3, m2, m1, m0, boards]`（10 B） | 兼容 2.0 灯光状态上报 |
 | `0x21` | `opTelemetry` | UTF-8 JSON `{"bat":84,"chg":false,"vmv":12600,"flk":true,"rlk":false,"caps":1,"park":true,"roll":4.2,"pitch":7.5,"dial":0,"lux":42,"night":true,"rain":false,"kfw":"2.0.1","ffw":"2.0.0","rfw":"2.0.0"}` | 旋钮电量、电瓶 mV、前舱/车尾 BLE 链路、模块能力位 `caps`（bit0=灯/bit1=露营）、驻车状态、六轴姿态、光照/雨滴、固件版本（全部字段可选） |
+| `0x24` | `opInstrument` | JSON 约 5 Hz | imu、roll、pitch、scr、vol、req、level，调平状态有 ready / sampling / moving / missing / saved / write_failed |
 | `0x31` | `opWifiScanResp` | UTF-8 JSON `[{"s":"SSID","r":-52,"e":1}, ...]` | 扫描到的 2.4G Wi-Fi 列表（`e`: 0=开放, 1=加密） |
 | `0x33` | `opWifiState` | UTF-8 JSON `{"st":2,"s":"SSID","r":-50,"ip":"192.168.43.12"}` | `st`: `0`=未配网、`1`=连接中、`2`=已连网、`3`=密码错误 |
 | `0x36` | `opOtaProgress` | `[phase, progress]`（2 B，`progress 0~100`） | `phase`: `0`=idle、`1`=下载、`2`=刷写、`3`=完成、`4`=失败 |
