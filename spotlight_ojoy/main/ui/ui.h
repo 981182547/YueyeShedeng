@@ -68,7 +68,7 @@ private:
   lv_obj_t *level_reading_ = nullptr, *settings_title_ = nullptr;
   lv_obj_t *modes_label_ = nullptr, *level_hint_ = nullptr;
 
-  void Paint();
+  void Paint(bool voice_text_changed = true);
   lv_obj_t *Button(lv_obj_t *parent, int x, int y, int w, int h,
                    const char *text, uint32_t fill, std::function<void()> tap, bool compact = false);
   lv_obj_t *Slider(int y, const char *text, int value, UiAction action);

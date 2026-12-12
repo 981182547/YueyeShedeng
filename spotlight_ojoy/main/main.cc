@@ -1437,7 +1437,7 @@ void ReportLights() {
 void Report() {
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.5");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.6");
   if (displayed_dial >= 0)
     cJSON_AddNumberToObject(telemetry, "dial", displayed_dial);
   cJSON_AddBoolToObject(telemetry, "flk", false);
@@ -1663,7 +1663,7 @@ extern "C" void app_main() {
   ui.Init(TouchAction);
 
   int64_t settings_due = 0, dial_retry = 0;
-  ESP_LOGI(TAG, "OJoy 0.5.5 imu=%d display=%d volume=%d", devices.imu_ok(),
+  ESP_LOGI(TAG, "OJoy 0.5.6 imu=%d display=%d volume=%d", devices.imu_ok(),
            display_light.load(), audio.volume.load());
   ESP_LOGI(TAG, "Internal free=%u largest=%u, PSRAM free=%u",
            unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),

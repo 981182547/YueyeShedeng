@@ -11,6 +11,23 @@ on:
 permissions:
   contents: read
 jobs:
+  round-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: lvgl/lvgl
+          ref: v9.4.0
+          path: spotlight_ojoy/design/lvgl
+          sparse-checkout: |
+            src
+            env_support/cmake
+      - name: 验证圆屏局部刷新与触摸操作
+        run: |
+          cmake -S spotlight_ojoy/tools/host_ui -B spotlight_ojoy/design/build/host-ui -DCMAKE_BUILD_TYPE=Debug
+          cmake --build spotlight_ojoy/design/build/host-ui --parallel 4 --target spotlight_ui_host
+          ctest --test-dir spotlight_ojoy/design/build/host-ui --output-on-failure
   checks:
     runs-on: ubuntu-latest
     steps:

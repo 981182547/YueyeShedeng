@@ -45,7 +45,7 @@ lv_obj_t *Text(lv_obj_t *parent, int x, int y, int w, const char *s,
   return o;
 }
 void Label(lv_obj_t *o, const char *s) {
-  if (o && std::string(lv_label_get_text(o)) != s)
+  if (o && std::strcmp(lv_label_get_text(o), s) != 0)
     lv_label_set_text(o, s);
 }
 void Callback(lv_obj_t *o, lv_event_code_t code, std::function<void()> fn) {
@@ -298,13 +298,16 @@ void ProductUi::BuildVoice() {
   lv_bar_set_range(meter_, 0, 100);
   lv_obj_remove_flag(meter_, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_style_bg_color(meter_, lv_color_hex(green), LV_PART_INDICATOR);
-  mic_button_ = Box(root_, 66, 257, 348, 94, 0x25445A, 47);
+  // Register both fills once. Re-setting even the same style every UI tick
+  // invalidates the entire 348 x 94 area on the partial-refresh panel.
+  mic_button_ = Box(root_, 66, 257, 348, 94, 0x1D6554, 47);
+  lv_obj_set_style_bg_color(mic_button_, lv_color_hex(0x842D38), LV_STATE_USER_1);
   Return(UiPage::Home, "返回表盘");
   lv_obj_add_flag(mic_button_, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_remove_flag(mic_button_, LV_OBJ_FLAG_PRESS_LOCK);
   lv_obj_remove_flag(mic_button_, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
   lv_obj_set_ext_click_area(mic_button_, 2);
-  mic_label_ = Text(mic_button_, 0, 0, 338, "退出对话", white);
+  mic_label_ = Text(mic_button_, 0, 0, 338, "开始对话", white);
   lv_obj_center(mic_label_);
   Callback(mic_button_, LV_EVENT_CLICKED, [this] {
     if (state_.dialog)
@@ -510,6 +513,11 @@ void ProductUi::BuildPairing() {
 void ProductUi::Update(const UiState &state) {
   if (Dial(state.dial) != Dial(state_.dial))
     repaint_ = true;
+  // LV_LABEL_LONG_DOT modifies the displayed string. Compare the original
+  // content so a truncated reply doesn't keep invalidating the voice card.
+  const bool voice_text_changed = voice_status_ &&
+      (state.transcript != state_.transcript || state.reply != state_.reply ||
+       state.error != state_.error || state.processing != state_.processing);
   state_ = state;
   bool dragging = false;
   for (auto *slider : slider_objects_)
@@ -518,10 +526,11 @@ void ProductUi::Update(const UiState &state) {
   if (repaint_ && !dragging)
     Build();
   else
-    Paint();
+    Paint(voice_text_changed);
 }
-void ProductUi::Paint() {
-  PaintConversation();
+void ProductUi::Paint(bool voice_text_changed) {
+  if (voice_text_changed)
+    PaintConversation();
   char text[192], battery[16];
   Battery(battery, sizeof(battery), state_.battery);
   const auto accent = accents[Dial(state_.dial)];
@@ -637,15 +646,19 @@ void ProductUi::Paint() {
                         ? state_.processing.c_str()
                         : status[std::clamp(state_.phase, 0, 5)];
     Label(voice_status_, s);
-    Label(transcript_, state_.transcript.empty() ? "请直接说话"
-                                                 : state_.transcript.c_str());
-    Label(reply_,
-          !state_.error.empty() ? state_.error.c_str() : state_.reply.c_str());
-    Label(mic_label_, state_.dialog ? "退出对话" : "开始对话");
-    lv_obj_set_style_bg_color(mic_button_,
-                              lv_color_hex(state_.dialog ? 0x842D38 : 0x1D6554), 0);
-    const int level = std::clamp(state_.mic / 30, 0, 100);
-    lv_bar_set_value(meter_, listening ? level : 0, LV_ANIM_OFF);
+    if (voice_text_changed) {
+      Label(transcript_, state_.transcript.empty() ? "请直接说话"
+                                                   : state_.transcript.c_str());
+      Label(reply_, !state_.error.empty() ? state_.error.c_str() : state_.reply.c_str());
+    }
+    if (lv_obj_has_state(mic_button_, LV_STATE_USER_1) != state_.dialog) {
+      lv_obj_set_state(mic_button_, LV_STATE_USER_1, state_.dialog);
+      Label(mic_label_, state_.dialog ? "退出对话" : "开始对话");
+    }
+    if (!conversation_) {
+      const int level = std::clamp(state_.mic / 30, 0, 100);
+      lv_bar_set_value(meter_, listening ? level : 0, LV_ANIM_OFF);
+    }
   }
   if (party_label_) Label(party_label_, state_.party ? "退出娱乐模式" : "开启娱乐模式");
   if (channel_buttons_[0]) {

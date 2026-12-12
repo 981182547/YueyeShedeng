@@ -37,11 +37,18 @@ lv_display_t *display=nullptr;
 lv_indev_t *pointer=nullptr;
 spotlight::TouchEvents touch_events;
 int checks=0,flushes=0;
+lv_area_t exit_button{};
+bool watch_exit=false;
 void Check(bool ok,const char *message) {
   ++checks;
   if(!ok)throw std::runtime_error(message);
 }
 void Flush(lv_display_t *d,const lv_area_t *a,uint8_t *data) {
+  if(watch_exit) {
+    Check(a->x2<exit_button.x1 || a->x1>exit_button.x2 ||
+          a->y2<exit_button.y1 || a->y1>exit_button.y2,
+          "voice refresh touched the unchanged exit button");
+  }
   const auto stride=lv_display_get_buf_active(d)->header.stride;
   Check(ojoy::display::AlignedWindow(a->x1,a->y1,a->x2-a->x1+1,a->y2-a->y1+1,stride/2),
         "every partial LCD transfer meets CH13613 even window requirements");
@@ -200,8 +207,38 @@ int main(int argc,char **argv) {
   state.reply="已为你开启，准备出发。";Advance(ui,state);CheckText(lv_screen_active());
   gallery.push_back(Frame());Save(output/"voice.png",gallery.back());
   const auto short_reply=state.reply;
+  auto *exit_label=FindLabel(lv_screen_active(),"退出对话");
+  Check(exit_label!=nullptr,"active conversation has an exit button");
+  auto *exit_control=lv_obj_get_parent(exit_label);
+  lv_obj_get_coords(exit_control,&exit_button);
+  const auto active_fill=Fill(exit_control);
+  watch_exit=true;
+  const auto quiet_flushes=flushes;
+  Advance(ui,state,300);
+  Check(quiet_flushes==flushes,"idle voice page produces no transfers");
+  for(int i=0;i<30;++i) {
+    state.mic=(i%2?2400:300);
+    state.idle_seconds=30-i/10;
+    Advance(ui,state);
+  }
+  Check(flushes>quiet_flushes,"voice meter and countdown still refresh");
+  state.phase=3;state.processing="正在识别";Advance(ui,state);
+  state.phase=4;Advance(ui,state);
+  state.mic=0;state.idle_seconds=0;state.phase=2;state.processing.clear();
+  Advance(ui,state);
   state.reply="已开启前杠和顶灯，亮度调整为百分之七十。夜间行车时，请根据道路和周边环境调整灯光。你也可以继续说：关闭顶灯、切换黄光、调低亮度。所有操作都可以直接在屏幕完成。";
-  state.reply+=state.reply;Advance(ui,state);Tap(ui,state,"说“拜拜”退出 · 点击查看对话");
+  state.reply+=state.reply;Advance(ui,state);
+  const auto long_flushes=flushes;
+  Advance(ui,state,300);
+  Check(long_flushes==flushes,"ellipsized voice text stays idle");
+  watch_exit=false;
+  state.dialog=false;state.phase=1;Advance(ui,state);
+  Check(FindLabel(lv_screen_active(),"开始对话")==exit_label && Fill(exit_control)!=active_fill,
+        "inactive dialog offers restart with a different fill");
+  Tap(ui,state,"开始对话");
+  Check(state.dialog && FindLabel(lv_screen_active(),"退出对话")==exit_label &&
+        Fill(exit_control)==active_fill,"restart restores exit label and fill");
+  Tap(ui,state,"说“拜拜”退出 · 点击查看对话");
   Check(FindLabel(lv_screen_active(),state.reply)!=nullptr,"full conversation preserves long Chinese reply");
   Save(output/"voice_conversation.png",Frame());
   Pointer(ui,state,240,300,true);
