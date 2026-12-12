@@ -69,6 +69,7 @@ def normalize(text: str) -> str:
     t = re.sub(r"(?:那个|这个|这组|那组|那盏|这盏)(?=顶灯|前杠|左侧|右侧|车顶)", "", t)
     t = re.sub(r"(?:a住|a注|诶柱|艾柱|a助)", "a柱", t)
     t = re.sub(r"(?<=[号顶侧杠边])[登等邓](?=$|开|关|打|换|切)", "灯", t)
+    t = re.sub(r"^(打开|开启|开|关闭|关掉|关|点亮)(?:一个|一组|一盏|某个|某组|一只|一对)(?:灯|射灯)$", r"\1", t)
     t = re.sub(r"^(打开|开启|开|关闭|关掉|关|点亮)(?:一下子?|一个|一组|一盏|个)(?=.)", r"\1", t)
     t = re.sub(r"^(?:射灯|灯光|灯)(?:都|全部|全)(?=关(?!了)|打|开|熄|点)", "全车灯", t)
     t = re.sub(r"(?<=灯)(?:都|全部|全)(?=关(?!了)|打|开|熄|点)", "", t)
@@ -152,6 +153,16 @@ def parse(text: str, default: int = 1) -> Intent | None:
     if amount:
         value = percent(amount[1])
         return Intent("brightness", value=value) if value is not None and 0 <= value <= 100 else Intent("range")
+    # ASR often returns just a mode or a location + mode. Match the whole
+    # utterance after the question/negation guard, never a substring.
+    for name in sorted(MODES, key=len, reverse=True):
+        if name in ("白色", "黄色") or not t.endswith(name):
+            continue
+        target = t[:-len(name)].removesuffix("的")
+        if not target:
+            return Intent("mode", value=MODES[name])
+        if target in ALIASES:
+            return Intent("set", ALIASES[target], MODES[name])
     if OP.fullmatch(t):
         return None
     start = OP.match(t)
@@ -214,69 +225,161 @@ def is_fast_light_command(text: str) -> bool:
     return cmd is not None and cmd.kind not in ("query", "level", "clarify", "front", "range")
 
 
+# Keep pending controls separate from free-form chat history. A question can
+# hold an action (0..5) or a target (-1). Answers expire and are source-bound.
+ALL = 255
+SIDES = 192
+WAIT_ACTION = -1
+SHORT_LOCATIONS = {"左": 128, "右": 64, "圆灯": 1, "内侧": 16, "里面": 16,
+                   "内侧灯": 16, "外侧": 32, "外面": 32, "外侧灯": 32}
+CANCEL = {"取消", "算了", "不用了", "不需要了", "先不", "停", "别开了", "不用", "不改了", "算了不用了"}
+
+
+def _store(conn, key, mask, pending=None):
+    if key:
+        expires = int(time.time()) + (45 if pending is not None else 60)
+        conn.execute("INSERT OR REPLACE INTO light_context(device_id,source,mask,pending,expires) VALUES(?,?,?,?,?)",
+                     (*key, mask, pending, expires))
+
+
+def _reply_target(short: str, prompted: bool) -> int:
+    target = re.sub(r"^(?:就选|选|就是|就|是|用|要|那个)", "", short)
+    if target in ALIASES:
+        return ALIASES[target]
+    target = target.removeprefix("第")
+    if prompted and re.fullmatch(r"[1-8一二三四五六七八两]", target):
+        target += "号"
+    return ALIASES.get(target) or SHORT_LOCATIONS.get(target, 0)
+
+
+def _target_question(action: int) -> str:
+    if action == 0:
+        return "要关闭几号灯？"
+    return f"要把几号灯设为{MODE_NAMES[action]}？"
+
+
+def remember_model_question(conn, device, text, reply, ctx, *, hardware):
+    # A model may ask for the missing target. Only carry forward an explicit
+    # action from the user's own utterance, never one invented by the model.
+    if conn is None or not re.search(
+        r"(?:几号|哪(?:一)?[个组盏路号])(?:的|射|车|辅助|主)?灯|(?:开|关|切换|调)(?:到)?(?:几号|哪一?组)|"
+        r"(?:请说|请指定|请告诉我|请提供).{0,12}(?:灯组|灯号|灯的编号)", reply
+    ):
+        return
+    short = normalize(text)
+    if (BLOCK.search(short) or not re.search(r"灯|白光|黄光|爆闪|日行|微亮", short)
+            or re.search(r"等会|之后|然后|或者|改天|和|一起|还是|明天|定时|再|时|说|问|教", short)):
+        return
+    verbs = OP.findall(short)
+    if len(verbs) != 1:
+        return
+    opening = bool(re.fullmatch(ON, verbs[0]))
+    closing = bool(re.fullmatch(OFF, verbs[0]))
+    modes = {value for name, value in MODES.items() if name in short}
+    if closing and not modes:
+        action = 0
+    elif not closing and len(modes) == 1:
+        action = modes.pop()
+    elif opening and not modes:
+        action = 3 if ctx.get("mode") == 3 else 1
+    else:
+        return
+    key = (device["device_id"], "dial" if hardware else "phone")
+    # Never overwrite a newer question while the model was in flight.
+    conn.execute("INSERT OR IGNORE INTO light_context(device_id,source,mask,pending,expires) VALUES(?,?,?,?,?)",
+                 (*key, ALL, action, int(time.time()) + 45))
+
+
 def resolve(conn, device, text: str, ctx: dict, *, hardware: bool) -> tuple[str, list[VoiceAction]] | None:
-    # Only recall the base colour. Strobe always needs an explicit command.
     default = 3 if ctx.get("mode") == 3 else 1
     cmd = parse(text, default=default)
     source = "dial" if hardware else "phone"
-    now = int(time.time())
     key = (device["device_id"], source) if conn is not None else None
     short = normalize(text)
-    # pending -1 asks for a verb. Values 0..5 retain the requested lamp action.
-    # Pending questions constrain the follow-up to the offered alternatives.
-    side = {"左": 128, "右": 64, "左边": 128, "左侧": 128, "左侧灯": 128, "左灯": 128,
-            "右边": 64, "右侧": 64, "右侧灯": 64, "右灯": 64, "两边": 192, "两侧": 192}
-    front = {"前杠": 1, "前杠灯": 1, "圆灯": 1, "一号": 1, "1号": 1,
-             "内侧": 16, "里面": 16, "内侧灯": 16, "中网灯": 16, "五号": 16, "5号": 16,
-             "外侧": 32, "外面": 32, "外侧灯": 32, "下排灯条": 32, "六号": 32, "6号": 32}
-    verb = not cmd and re.fullmatch(rf"(?:{ON}|{OFF})", short)
-    if not cmd and not verb and short not in side and short not in front:
-        if key and conn.execute("SELECT 1 FROM light_context WHERE device_id=? AND source=?", key).fetchone():
-            conn.execute("DELETE FROM light_context WHERE device_id=? AND source=?", key)
-        if re.search(r"灯|爆闪|微亮|日行|黄光|白光|娱乐模式|亮度|关掉它|打开它|[0-9零一二三四五六七八九十]号", short):
-            if re.search(r"别|不要|不用|不想|不许|禁止|取消|勿|先不|不能|不需要|没让", short):
-                return "好的，灯光保持不变。", []
-            if re.search(r"(?:[1-9][0-9]+|0|9|零|九|十|一百)号|十[一二三四五六七八九]号", short):
-                return "只有一到八号灯，请再说一次编号。", []
-            # A single unmatched target must not be reinterpreted by a model.
-            if not BLOCK.search(short) and re.fullmatch(
-                rf"(?:(?:{ON}|{OFF})[^和及跟同时再并、，]+灯|[^和及跟同时再并、，]+灯(?:{ON}|{OFF}))", short
-            ):
-                return "没听清是哪组灯，请说位置或一到八号。", []
-        return None
 
     def remember(mask, pending=None):
-        if key:
-            conn.execute("INSERT OR REPLACE INTO light_context(device_id,source,mask,pending,expires) VALUES(?,?,?,?,?)",
-                         (*key, mask, pending, now + (25 if pending is not None else 60)))
+        _store(conn, key, mask, pending)
 
-    if not cmd or cmd.kind == "previous":
-        row = conn.execute(
-            "SELECT mask,pending FROM light_context WHERE device_id=? AND source=? AND expires>?", (*key, now)
-        ).fetchone() if key else None
-        if not cmd:
-            if verb:
-                if not row or row["pending"] != -1:
-                    return "请告诉我要操作哪一组灯。", []
-                cmd = Intent("set", row["mask"], 0 if re.fullmatch(OFF, short) else default)
-            elif not row or row["pending"] in (None, -1):
-                target = side.get(short) or front[short]
-                remember(target, -1)
-                return "要打开还是关闭" + describe(target) + "？", []
-            else:
-                choices = front if row["mask"] == FRONT else side
-                if short not in choices:
-                    return "请重新说要操作的灯和动作。", []
-                cmd = Intent("set", choices[short], row["pending"])
-        elif row and row["mask"] and row["pending"] is None:
+    row = conn.execute(
+        "SELECT mask,pending,expires FROM light_context WHERE device_id=? AND source=?", key
+    ).fetchone() if key else None
+
+    def clear():
+        if key:
+            conn.execute("DELETE FROM light_context WHERE device_id=? AND source=?", key)
+
+    if row and row["expires"] <= int(time.time()):
+        clear()
+        row = None
+    pending = row["pending"] if row else None
+
+    if pending is not None and (short in CANCEL or re.fullmatch(r"(?:先)?(?:别|不要|不用|不)(?:打开|关闭|开|关|改|动|换|切换)(?:了)?", short)):
+        clear()
+        return "好的，不改灯光。", []
+    if cmd and cmd.kind == "previous":
+        if row and pending is None and row["mask"]:
             cmd = Intent("set", row["mask"], cmd.value)
         else:
-            return "请告诉我要操作哪一组灯。", []
+            remember(ALL, cmd.value)
+            return _target_question(cmd.value), []
+    if cmd and cmd.kind == "mode" and pending is not None:
+        if pending == WAIT_ACTION:
+            cmd = Intent("set", row["mask"], cmd.value)
+        else:
+            # A bare mode refines an unanswered target question. It must
+            # never spill over to unrelated lights already on.
+            allowed = row["mask"] or SIDES
+            remember(allowed, cmd.value)
+            if allowed == SIDES:
+                return "左侧灯还是右侧灯？", []
+            if allowed == FRONT:
+                return "是前杠圆灯、内侧灯还是外侧灯？", []
+            return _target_question(cmd.value), []
+    if not cmd:
+        verb = re.fullmatch(rf"(?:{ON}|{OFF})", short)
+        target = _reply_target(short, pending is not None)
+        if verb:
+            action = 0 if re.fullmatch(OFF, short) else default
+            if pending == WAIT_ACTION:
+                cmd = Intent("set", row["mask"], action)
+            else:
+                remember(ALL, action)
+                return ("要打开几号灯？" if action else "要关闭几号灯？"), []
+        elif target:
+            if pending in (None, WAIT_ACTION):
+                remember(target, WAIT_ACTION)
+                return "要打开还是关闭" + describe(target) + "？", []
+            allowed = row["mask"] or SIDES
+            if target & ~allowed:
+                if allowed == FRONT:
+                    return "请选择前杠一号、五号或六号灯。", []
+                return "请选择右侧七号或左侧八号灯。", []
+            cmd = Intent("set", target, pending)
+        elif re.fullmatch(r"第?[0-9零一二三四五六七八九十百两]+(?:号|号灯|号射灯|组灯)?", short) and (
+                pending is not None or "号" in short):
+            return "只有一到八号灯，请再说一次编号。", []
+        else:
+            if row:
+                clear()
+            if re.search(r"灯|爆闪|微亮|日行|黄光|白光|娱乐模式|亮度|关掉它|打开它|[0-9零一二三四五六七八九十]号", short):
+                if re.search(r"别|不要|不用|不想|不许|禁止|取消|勿|先不|不能|不需要|没让", short):
+                    return "好的，灯光保持不变。", []
+                if re.search(r"(?:[1-9][0-9]+|0|9|零|九|十|一百)号|十[一二三四五六七八九]号", short):
+                    return "只有一到八号灯，请再说一次编号。", []
+                # Ask for a corrected target without guessing an unknown name.
+                match = re.fullmatch(
+                    rf"(?:(?P<start>{ON}|{OFF})[^和及跟同时再并、，]+灯|[^和及跟同时再并、，]+灯(?P<end>{ON}|{OFF}))", short
+                )
+                if match and not BLOCK.search(short):
+                    action = 0 if re.fullmatch(OFF, match["start"] or match["end"]) else default
+                    remember(ALL, action)
+                    return "没听清是哪组灯，请说位置或一到八号。", []
+            return None
     if cmd.kind == "front":
         remember(FRONT, cmd.value)
         return "是前杠圆灯、内侧灯还是外侧灯？", []
     if cmd.kind == "clarify":
-        remember(0, cmd.value)
+        remember(SIDES, cmd.value)
         return "左侧灯还是右侧灯？", []
     if key and cmd.kind != "set":
         conn.execute("DELETE FROM light_context WHERE device_id=? AND source=? AND pending IS NOT NULL", key)
@@ -309,12 +412,16 @@ def resolve(conn, device, text: str, ctx: dict, *, hardware: bool) -> tuple[str,
         return ("已开启" if cmd.value else "已退出") + "娱乐模式。", [VoiceAction(type="party", on=bool(cmd.value))]
     if cmd.kind == "mode":
         lit = lit_mask(ctx)
-        if not lit:
-            return "请指定灯组，比如把顶灯换成黄光。", []
+        if not lit or ctx.get("party") is True:
+            remember(ALL, cmd.value)
+            return _target_question(cmd.value), []
         cmd = Intent("set", lit, cmd.value)
     remember(cmd.mask)
     name = describe(cmd.mask)
-    reply = f"{name}已切换为{MODE_NAMES[cmd.value]}。" if cmd.value else f"{name}已关闭。"
+    if len(name) > 10:
+        name = f"{cmd.mask.bit_count()}组灯"
+    verb = "已设为" if ctx.get("test_board") is True else "已切换为"
+    reply = f"{name}{verb}{MODE_NAMES[cmd.value]}。" if cmd.value else f"{name}已关闭。"
     if cmd.mask == 255 and cmd.value == 0:
         return reply, [VoiceAction(type="all_off")]
     return reply, [VoiceAction(type="group_set", groups=cmd.mask, act=cmd.value)]

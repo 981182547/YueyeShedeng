@@ -158,9 +158,8 @@ int main(int argc,char **argv) {
   ui.Init([&](UiAction action,int value){
     actions.push_back({action,value});
     switch(action) {
-      case UiAction::VoiceStart:state.phase=2;break;
-      case UiAction::VoiceStop:state.phase=3;break;
-      case UiAction::CancelVoice:state.phase=1;break;
+      case UiAction::VoiceStart:state.phase=2;state.dialog=true;break;
+      case UiAction::CancelVoice:state.phase=1;state.dialog=false;break;
       case UiAction::Mode:state.color=value;break;
       case UiAction::Dial:state.dial=value;break;
       case UiAction::Brightness:state.brightness=value;break;
@@ -202,7 +201,7 @@ int main(int argc,char **argv) {
   gallery.push_back(Frame());Save(output/"voice.png",gallery.back());
   const auto short_reply=state.reply;
   state.reply="已开启前杠和顶灯，亮度调整为百分之七十。夜间行车时，请根据道路和周边环境调整灯光。你也可以继续说：关闭顶灯、切换黄光、调低亮度。所有操作都可以直接在屏幕完成。";
-  state.reply+=state.reply;Advance(ui,state);Tap(ui,state,"点击查看完整对话");
+  state.reply+=state.reply;Advance(ui,state);Tap(ui,state,"说“拜拜”退出 · 点击查看对话");
   Check(FindLabel(lv_screen_active(),state.reply)!=nullptr,"full conversation preserves long Chinese reply");
   Save(output/"voice_conversation.png",Frame());
   Pointer(ui,state,240,300,true);
@@ -212,24 +211,18 @@ int main(int argc,char **argv) {
   Check(lv_obj_get_scroll_y(lv_obj_get_parent(reply_label))>0,"full conversation scrolls with real touch");
   Save(output/"voice_conversation_scrolled.png",Frame());Tap(ui,state,"返回语音");
   state.reply=short_reply;Advance(ui,state);
-  const auto initial=actions.size();
-  Pointer(ui,state,240,341,true,900);
-  Check(actions.size()==initial+1&&actions.back().action==UiAction::VoiceStart,"long hold starts exactly once");
+  Check(state.dialog && state.phase==2,"one tap starts conversation");
   state.mic=2400;Advance(ui,state);Save(output/"voice_listening.png",Frame());
-  Pointer(ui,state,240,341,false);
-  Check(actions.size()==initial+2&&actions.back().action==UiAction::VoiceStop,"release stops exactly once");
-  state.processing="正在理解你的灯光指令";Advance(ui,state);
+  state.phase=3;state.processing="正在理解你的灯光指令";Advance(ui,state);
   Check(FindLabel(lv_screen_active(),state.processing)!=nullptr,"processing message appears");
   Save(output/"voice_processing.png",Frame());
-  Pointer(ui,state,240,341,true,500);const auto before_lost=actions.size();
-  Pointer(ui,state,50,230,true);
-  Check(actions.size()==before_lost+1&&actions.back().action==UiAction::VoiceStop,"press lost stops capture");
-  Pointer(ui,state,50,230,false);
-  Check(actions.size()==before_lost+1,"release after press lost does not duplicate stop");
-  Pointer(ui,state,240,341,true);const auto before_cancel=actions.size();
+  const auto before_cancel=actions.size();
+  Tap(ui,state,"退出对话");
+  Check(ui.page()==UiPage::Home && !state.dialog && actions.size()==before_cancel+1,
+        "exit stops listening and leaves the voice page");
+  Tap(ui,state,"语音");
   ui.Open(UiPage::Lights);Advance(ui,state);
-  Check(actions.size()==before_cancel+1&&actions.back().action==UiAction::CancelVoice,"leaving voice cancels without submitting");
-  Pointer(ui,state,240,341,false);Check(actions.size()==before_cancel+1,"cancel never becomes stop on delayed release");
+  Check(!state.dialog && actions.back().action==UiAction::CancelVoice,"leaving voice cancels");
   CheckText(lv_screen_active());gallery.push_back(Frame());Save(output/"lights.png",gallery.back());
   for(int group=0;group<8;++group){
     if(group==4) {
@@ -327,7 +320,7 @@ int main(int argc,char **argv) {
   Check(flushes>10,"real display flushes occurred");
   std::ofstream report(output/"test-results.txt");
   report<<"PASS: "<<checks<<" assertions; LVGL "<<"9.4.0"<<"; "<<flushes<<" RGB565 display flushes\n";
-  report<<"6 dials + Voice/Lights/Settings/Pairing; real pointer hold/release/press-lost/cancel; processing; mode/ring live update; stable slider; ranges; round text bounds; CJK glyphs.\n";
+  report<<"6 dials + Voice/Lights/Settings/Pairing; tap to talk and exit; processing; mode/ring live update; stable slider; ranges; round text bounds; CJK glyphs.\n";
   std::printf("PASS: %d assertions; LVGL %s; %d RGB565 display flushes\n",checks,"9.4.0",flushes);
   return 0;
  }catch(const std::exception &e){std::fprintf(stderr,"FAIL: %s (check %d)\n",e.what(),checks);return 1;}

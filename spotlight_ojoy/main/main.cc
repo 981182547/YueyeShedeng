@@ -1,5 +1,6 @@
 #include "attitude.h"
 #include "ble_uart.h"
+#include "conversation_gate.h"
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
@@ -39,6 +40,11 @@ std::atomic<Phase> phase{Offline};
 std::atomic<bool> wifi_up{false}, ws_up{false}, ending{false};
 std::atomic<bool> reconnect{true}, report_dirty{true};
 spotlight::TalkRequest talk;
+std::atomic<bool> dialog{false}, return_home{false}, first_turn{false};
+std::atomic<int> idle_seconds{0};
+std::atomic<bool> retry_silence{false};
+std::atomic<uint32_t> farewell_turn{0};
+std::atomic<int64_t> farewell_until{0};
 std::atomic<int> requested_dial{0}, displayed_dial{-1}, display_light{80};
 std::atomic<int> selected_mode{1}, battery{-1};
 struct Instrument {
@@ -175,6 +181,7 @@ void VoiceStatus(uint32_t generation, Phase next, const char *event = nullptr,
     if (!talk.AcceptsTurn(generation))
       return;
     phase = next;
+    if (next == Error) dialog = false;
     if (event)
       UpdateEvent(event, text);
   }
@@ -186,6 +193,8 @@ void DisconnectVoice() {
   ++socket_epoch;
   voice_session.Close();
   ws_up = false;
+  dialog = false;
+  farewell_turn = 0;
   talk.Cancel();
   phase = Offline;
   ending = true;
@@ -293,16 +302,20 @@ bool Apply(cJSON *array) {
   report_dirty = true;
   return true;
 }
-void StopRecording() {
-  // CaptureTask owns start, PCM and stop in order; releasing never queues more
-  // PCM.
-  std::lock_guard<std::mutex> guard(voice_mutex);
-  talk.Release();
-  if (phase == Listening)
-    phase = Thinking;
+// Caller holds voice_mutex. Invalidate pending replies before leaving the page.
+void EndDialog(bool home, bool goodbye = true) {
+  const bool say_bye = goodbye && dialog && ws_up && ai_enabled;
+  dialog = false;
+  talk.Cancel();
+  farewell_until = esp_timer_get_time() + 9000000;
+  farewell_turn = say_bye ? spotlight::TalkRequest::Generation(talk.Get()) : 0;
+  phase = ws_up ? Idle : Offline;
+  ending = true;
+  xQueueReset(playback);
+  gpio_set_level(ojoy::kAmp, 0);
+  if (home) return_home = true;
 }
-void StartRecording(bool manual) {
-  (void)manual;
+void StartDialog() {
   if (!ai_enabled) {
     Event("error", "AI语音已关闭，请在App中启用");
     return;
@@ -313,8 +326,7 @@ void StartRecording(bool manual) {
     Event("error", "语音服务未连接，请检查 Wi-Fi");
     return;
   }
-  if (spotlight::TalkRequest::Held(talk.Get()))
-    return;
+  if (dialog || !ai_enabled) return;
   {
     std::lock_guard<std::mutex> guard(ui_mutex);
     transcript.clear();
@@ -322,8 +334,16 @@ void StartRecording(bool manual) {
     ui_error.clear();
     processing.clear();
   }
+  farewell_turn = 0;
+  xQueueReset(playback);
+  gpio_set_level(ojoy::kAmp, 0);
+  ending = false;
+  retry_silence = false;
+  first_turn = true;
+  idle_seconds = 30;
   talk.Press();
   phase = Listening;
+  dialog = true;
 }
 void ScheduleWifiRetry() {
   if (!wifi_configured) return;
@@ -418,6 +438,7 @@ void SocketEvent(void *context, esp_event_base_t, int32_t id, void *event) {
       return;
     if (id == WEBSOCKET_EVENT_CONNECTED) {
       connection->epoch = ++socket_epoch;
+      dialog = false;
       voice_session.Open(connection->epoch);
       talk.Cancel();
       phase =
@@ -459,6 +480,7 @@ void SocketEvent(void *context, esp_event_base_t, int32_t id, void *event) {
       pcm.bytes = fragment.size();
       std::memcpy(pcm.samples, fragment.data(), pcm.bytes);
       if (xQueueSend(playback, &pcm, pdMS_TO_TICKS(100)) != pdTRUE) {
+        dialog = false;
         phase = Error;
         ending = true;
         QueueControl(0xf8, {}, spotlight::TalkRequest::Generation(talk.Get()));
@@ -482,6 +504,20 @@ void HandleSocket(cJSON *json, uint32_t epoch) {
   }
   if (!voice_session.Matches(epoch, session))
     return;
+  // A cancelled turn can play a single farewell, never apply a command.
+  if (kind == "goodbye") {
+    if (turn <= 0 || farewell_turn != uint32_t(turn) || dialog || !ai_enabled ||
+        esp_timer_get_time() >= farewell_until) return;
+    if (String(json, "state") == "start") {
+      xQueueReset(playback);
+      ending = false;
+      phase = Speaking;
+    } else {
+      ending = true;
+      farewell_turn = 0;
+    }
+    return;
+  }
   const bool current = voice_session.Accepts(epoch, session, turn, talk);
   if (kind == "get_state" || kind == "apply") {
     // The commit is serialized with Press/Cancel; no network I/O under this
@@ -508,11 +544,25 @@ void HandleSocket(cJSON *json, uint32_t epoch) {
     return;
   const char *event_name = nullptr;
   std::string event_text;
+  if (kind == "no_speech") {
+    talk.ReleaseIf(turn);
+    retry_silence = true;
+    phase = Idle;
+    return;
+  }
+  if (kind == "conversation_exit") {
+    EndDialog(true);
+    return;
+  }
   if (kind == "recording_stop") {
     talk.ReleaseIf(turn);
     phase = Thinking;
   } else if (kind == "stt") {
     talk.ReleaseIf(turn);
+    {
+      std::lock_guard<std::mutex> ui_guard(ui_mutex);
+      reply.clear();
+    }
     phase = Thinking;
     event_name = "stt";
     event_text = String(json, "text");
@@ -536,6 +586,7 @@ void HandleSocket(cJSON *json, uint32_t epoch) {
       event_text = String(json, "text");
     }
   } else if (kind == "alert") {
+    dialog = false;
     talk.ReleaseIf(turn);
     phase = Error;
     event_name = "error";
@@ -798,9 +849,7 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
     ai_enabled = cJSON_IsTrue(cJSON_GetObjectItem(json, "enabled"));
     if (!ai_enabled) {
       std::lock_guard<std::mutex> guard(voice_mutex);
-      talk.Cancel();
-      xQueueReset(playback);
-      ending = true;
+      EndDialog(false, false);
     }
     cJSON_AddStringToObject(ack, "event", "ai_saved");
     BleJson(0x3b, ack);
@@ -827,7 +876,7 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
     settings_dirty = true;
   } else if (op == 0x34 && data.size() == 1 && data[0] < 6) {
     const auto current = phase.load();
-    if (current == Listening || current == Thinking || current == Speaking) {
+    if (dialog || current == Listening || current == Thinking || current == Speaking) {
       Event("dial_busy");
       cJSON_Delete(json);
       return;
@@ -989,8 +1038,13 @@ void NetworkTask(void *) {
 }
 void CaptureTask(void *) {
   std::vector<int16_t> pcm(kSamples);
-  ESP_LOGI(TAG, "Touch hold-to-talk; release stops upload before listen.stop");
-  int64_t started = 0;
+  using Gate = spotlight::ConversationGate;
+  Gate gate;
+  // Preserve the onset of short answers like "two", never across turns.
+  constexpr int frames = 8;
+  std::vector<int16_t> recent(kSamples * frames);
+  int cursor = 0, filled = 0;
+  int64_t deadline = 0, waiting_since = 0;
   size_t sent_bytes = 0;
   uint32_t generation = 0, epoch = 0;
   bool recording = false; // Sole owner of audio stream boundaries.
@@ -998,6 +1052,7 @@ void CaptureTask(void *) {
     if (audio.ReadPcm(pcm.data(), kSamples) != ESP_OK) {
       {
         std::lock_guard<std::mutex> guard(voice_mutex);
+        dialog = false;
         talk.Cancel();
         phase = Error;
       }
@@ -1008,30 +1063,83 @@ void CaptureTask(void *) {
       continue;
     }
     level = ojoy::MeasureAudio(pcm.data(), pcm.size()).rms;
+    const auto now = esp_timer_get_time();
+    if (farewell_turn && now >= farewell_until) {
+      std::lock_guard<std::mutex> guard(voice_mutex);
+      if (farewell_turn && now >= farewell_until) {
+        farewell_turn = 0;
+        ending = true;
+      }
+    }
+    if (dialog && (phase == Thinking || phase == Speaking)) {
+      if (!waiting_since) waiting_since = now;
+      if (now - waiting_since >= 90000000) {
+        std::lock_guard<std::mutex> guard(voice_mutex);
+        if (dialog && (phase == Thinking || phase == Speaking))
+          EndDialog(true, false);
+      }
+    } else {
+      waiting_since = 0;
+    }
+    // Playback sets Idle only after draining the queue and muting the amp.
+    if (dialog && phase == Idle && !ending) {
+      std::lock_guard<std::mutex> guard(voice_mutex);
+      if (dialog && phase == Idle && !ending && ws_up && ai_enabled) {
+        talk.Press();
+        phase = Listening;
+      }
+    }
     auto gesture = talk.Get();
     if (spotlight::TalkRequest::Generation(gesture) != generation) {
       generation = spotlight::TalkRequest::Generation(gesture);
       epoch = socket_epoch.load();
-      SendText("{\"type\":\"abort\"}", epoch);
       recording = false;
-      xQueueReset(playback);
-      ending = false;
-      gpio_set_level(ojoy::kAmp, 0);
-      if (spotlight::TalkRequest::Cancelled(gesture))
+      cursor = filled = 0;
+      // An empty recognition is not a follow-up. Keep the original timeout.
+      if (!retry_silence.exchange(false)) deadline = now + Gate::kIdleUs;
+      gate.Reset(deadline - Gate::kIdleUs);
+      if (spotlight::TalkRequest::Cancelled(gesture)) {
+        if (generation == farewell_turn) {
+          char msg[112];
+          std::snprintf(msg, sizeof(msg),
+              "{\"type\":\"abort\",\"end_dialog\":true,\"goodbye_turn\":%u}",
+              unsigned(generation));
+          SendText(msg, epoch);
+        } else {
+          SendText("{\"type\":\"abort\",\"end_dialog\":true}", epoch);
+        }
         NotifyEvent("cancelled", "", generation);
-      if (!spotlight::TalkRequest::Held(gesture)) {
-        std::lock_guard<std::mutex> guard(voice_mutex);
-        if (talk.Get() == gesture && phase != Offline && phase != Error)
-          phase = Idle;
+      }
+      if (spotlight::TalkRequest::Held(gesture)) {
+        const bool first_listen = first_turn.exchange(false);
+        if (first_listen)
+          SendText("{\"type\":\"abort\",\"end_dialog\":true}", epoch, generation);
+        idle_seconds = std::max(0, int((deadline - now + 999999) / 1000000));
+        NotifyEvent(first_listen ? "listening" : "relistening", "", generation);
+        continue; // Never include a pre-entry or playback frame.
       }
     }
-    if (spotlight::TalkRequest::Held(gesture) && !recording &&
-        talk.AcceptsTurn(generation)) {
+    if (!dialog || phase != Listening || !spotlight::TalkRequest::Held(gesture))
+      continue;
+    const auto event = gate.Feed(now, level.load());
+    if (event == Gate::Exit) {
+      std::lock_guard<std::mutex> guard(voice_mutex);
+      if (dialog && talk.Get() == gesture) EndDialog(true);
+      continue;
+    }
+    if (!recording) {
+      idle_seconds = int((deadline - now + 999999) / 1000000);
+      std::copy(pcm.begin(), pcm.end(), recent.begin() + cursor * kSamples);
+      cursor = (cursor + 1) % frames;
+      filled = std::min(frames, filled + 1);
+      if (event != Gate::Start || !talk.AcceptsTurn(generation)) continue;
+      idle_seconds = 0;
       auto *start = cJSON_CreateObject();
       cJSON_AddStringToObject(start, "type", "listen");
       cJSON_AddStringToObject(start, "state", "start");
       cJSON_AddStringToObject(start, "mode", "manual");
       cJSON_AddNumberToObject(start, "turn", generation);
+      cJSON_AddBoolToObject(start, "continuous", true);
       const auto text = Encode(start);
       cJSON_Delete(start);
       if (!SendText(text, epoch, generation)) {
@@ -1040,22 +1148,15 @@ void CaptureTask(void *) {
         continue;
       }
       recording = true;
-      VoiceStatus(generation, Listening, "listening");
-      started = esp_timer_get_time();
       sent_bytes = 0;
     }
-    const auto current = talk.Get();
-    if (recording &&
-        (spotlight::TalkRequest::Generation(current) != generation ||
-         !spotlight::TalkRequest::Held(current) ||
-         esp_timer_get_time() - started >= 15000000)) {
+    if (recording && (event == Gate::Stop || sent_bytes >= 476160)) {
       talk.ReleaseIf(generation);
       recording = false;
-      // No audio frame can be sent after this stop. Short accidental taps and
-      // cancelled/replaced gestures never trigger ASR.
+      // No audio frame may be sent after stop or cancellation.
       if (!talk.AcceptsTurn(generation) || sent_bytes < 3200) {
         SendText("{\"type\":\"abort\"}", epoch);
-        VoiceStatus(generation, Idle, "error", "按住麦克风说话，松手后发送");
+        VoiceStatus(generation, Error, "error", "没有听清，请重试");
       } else if (SendText("{\"type\":\"listen\",\"state\":\"stop\"}", epoch,
                           generation)) {
         VoiceStatus(generation, Thinking, "processing", "正在识别");
@@ -1067,21 +1168,25 @@ void CaptureTask(void *) {
     }
     if (recording) {
       bool failed = false;
-      {
+      const int count = event == Gate::Start ? filled : 1;
+      for (int i = 0; i < count; ++i) {
+        const int index = (cursor + frames - filled + i) % frames;
+        auto *samples = event == Gate::Start
+                            ? recent.data() + index * kSamples : pcm.data();
         std::lock_guard<std::mutex> guard(socket_mutex);
-        const auto latest = talk.Get();
-        if (spotlight::TalkRequest::Generation(latest) == generation &&
-            spotlight::TalkRequest::Held(latest)) {
-          if (socket_client && ws_up && socket_epoch.load() == epoch &&
-              esp_websocket_client_send_bin(
-                  socket_client, reinterpret_cast<const char *>(pcm.data()),
-                  pcm.size() * 2, pdMS_TO_TICKS(200)) == int(pcm.size() * 2))
-            sent_bytes += pcm.size() * 2;
-          else
-            failed = true;
+        if (talk.Get() != gesture || !dialog) break;
+        constexpr int bytes = kSamples * sizeof(int16_t);
+        if (!socket_client || !ws_up || socket_epoch.load() != epoch ||
+            esp_websocket_client_send_bin(socket_client,
+                reinterpret_cast<const char *>(samples), bytes,
+                pdMS_TO_TICKS(200)) != bytes) {
+          failed = true;
+          break;
         }
+        sent_bytes += bytes;
       }
       if (failed) {
+        SendText("{\"type\":\"abort\"}", epoch);
         talk.ReleaseIf(generation);
         recording = false;
         VoiceStatus(generation, Error, "error",
@@ -1118,9 +1223,9 @@ void PlaybackTask(void *) {
         if (!ending || turn != spotlight::TalkRequest::Generation(talk.Get()) ||
             uxQueueMessagesWaiting(playback) != 0) continue;
         gpio_set_level(ojoy::kAmp, 0);
-        if (phase == Speaking && talk.AcceptsTurn(turn)) {
+        if (phase == Speaking) {
           phase = Idle;
-          done = true;
+          done = talk.AcceptsTurn(turn);
         }
         ending = false;
       }
@@ -1242,7 +1347,7 @@ void ReportLights() {
 void Report() {
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.3");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.4");
   if (displayed_dial >= 0)
     cJSON_AddNumberToObject(telemetry, "dial", displayed_dial);
   cJSON_AddBoolToObject(telemetry, "flk", false);
@@ -1347,13 +1452,10 @@ void ReportTask(void *) {
 void TouchAction(spotlight::UiAction action, int value) {
   using A = spotlight::UiAction;
   if (action == A::VoiceStart)
-    StartRecording(true);
-  else if (action == A::VoiceStop)
-    StopRecording();
+    StartDialog();
   else if (action == A::CancelVoice) {
     std::lock_guard<std::mutex> guard(voice_mutex);
-    talk.Cancel();
-    phase = ws_up ? Idle : Offline;
+    if (dialog) EndDialog(false);
   } else if (action == A::Dial) {
     requested_dial = std::clamp(value, 0, 5);
     settings_dirty = true;
@@ -1464,14 +1566,14 @@ extern "C" void app_main() {
   task(PlaybackTask, "playback", 4096, 5);
   task(InstrumentTask, "attitude", 6144, 3);
   task(ReportTask, "telemetry", 8192, 3);
-  ESP_ERROR_CHECK(spotlight::InitUiPort(screen, devices, StopRecording)
+  ESP_ERROR_CHECK(spotlight::InitUiPort(screen, devices)
                       ? ESP_OK
                       : ESP_ERR_NO_MEM);
   spotlight::ProductUi ui;
   ui.Init(TouchAction);
 
   int64_t settings_due = 0, dial_retry = 0;
-  ESP_LOGI(TAG, "OJoy 0.5.3 imu=%d display=%d volume=%d", devices.imu_ok(),
+  ESP_LOGI(TAG, "OJoy 0.5.4 imu=%d display=%d volume=%d", devices.imu_ok(),
            display_light.load(), audio.volume.load());
   ESP_LOGI(TAG, "Internal free=%u largest=%u, PSRAM free=%u",
            unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
@@ -1484,6 +1586,10 @@ extern "C" void app_main() {
   while (true) {
     const auto now = esp_timer_get_time();
     spotlight::UiState view;
+    if (return_home.exchange(false) && ui.page() == spotlight::UiPage::Voice)
+      ui.Open(spotlight::UiPage::Home);
+    view.dialog = dialog;
+    view.idle_seconds = idle_seconds;
     view.phase = phase.load();
     view.mic = level;
     view.battery = battery;

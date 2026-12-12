@@ -146,8 +146,8 @@ class S {
 
   // ── AI 语音页 ─────────────────────────────────────
   String get aiOnlineTitle => zh ? '圆屏语音' : 'Device voice';
-  String get aiOnlineSub => zh ? '在圆屏点「语音」，按住说话，松开发送' : 'Tap Voice on the device. Hold to talk, release to send.';
-  String get wakeupWords => zh ? '按住说话' : 'Hold to talk';
+  String get aiOnlineSub => zh ? '点圆屏「语音」开始，说「拜拜」退出，静默 30 秒自动结束' : 'Tap Voice on the dial. Say goodbye or wait 30 seconds to exit.';
+  String get wakeupWords => zh ? '连续对话' : 'Conversation';
   String get aiRoleTitle => zh ? 'AI 角色人设' : 'AI Persona';
   String get aiToneTitle => zh ? '播报音色' : 'Voice Tone';
   String get previewTone => zh ? '试听' : 'Preview';

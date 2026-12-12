@@ -92,22 +92,12 @@ void ProductUi::Send(UiAction action, int value) {
   if (action_)
     action_(action, value);
 }
-void ProductUi::StopVoice() {
-  if (!voice_held_)
-    return;
-  voice_held_ = false;
-  state_.phase = 3;
-  Send(UiAction::VoiceStop);
-  Paint();
-}
 void ProductUi::Open(UiPage page) {
   if (page == page_)
     return;
-  if (page_ == UiPage::Voice) {
-    voice_held_ = false;
-    Send(UiAction::CancelVoice);
-  }
+  if (page_ == UiPage::Voice) Send(UiAction::CancelVoice);
   page_ = page;
+  if (page_ == UiPage::Voice) Send(UiAction::VoiceStart);
   repaint_ = true;
 }
 lv_obj_t *ProductUi::Button(lv_obj_t *parent, int x, int y, int w, int h,
@@ -295,13 +285,13 @@ void ProductUi::BuildVoice() {
   auto *card = Box(root_, 57, 125, 366, 113, panel, 24);
   lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
   Callback(card, LV_EVENT_CLICKED, [this] { ShowConversation(); });
-  transcript_ = Text(card, 17, 10, 332, "按住下方麦克风说话", white);
+  transcript_ = Text(card, 17, 10, 332, "请直接说话", white);
   lv_obj_set_height(transcript_, 32);
   lv_label_set_long_mode(transcript_, LV_LABEL_LONG_DOT);
   reply_ = Text(card, 17, 44, 332, "", muted);
   lv_obj_set_height(reply_, 32);
   lv_label_set_long_mode(reply_, LV_LABEL_LONG_DOT);
-  Text(card, 17, 77, 332, "点击查看完整对话", muted);
+  Text(card, 17, 77, 332, "说“拜拜”退出 · 点击查看对话", muted);
   meter_ = lv_bar_create(root_);
   lv_obj_set_pos(meter_, 158, 244);
   lv_obj_set_size(meter_, 164, 6);
@@ -314,23 +304,14 @@ void ProductUi::BuildVoice() {
   lv_obj_remove_flag(mic_button_, LV_OBJ_FLAG_PRESS_LOCK);
   lv_obj_remove_flag(mic_button_, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
   lv_obj_set_ext_click_area(mic_button_, 2);
-  mic_label_ = Text(mic_button_, 0, 0, 338, "按住说话", white, &sp_cn_26);
+  mic_label_ = Text(mic_button_, 0, 0, 338, "退出对话", white);
   lv_obj_center(mic_label_);
-  Callback(mic_button_, LV_EVENT_PRESSED, [this] {
-    if (voice_held_)
-      return;
-    if (!state_.voice || !state_.wifi || !state_.factory_ready) {
-      Send(UiAction::VoiceStart); // Application explains why capture is
-                                  // unavailable.
-      return;
-    }
-    voice_held_ = true;
-    state_.phase = 2;
-    Send(UiAction::VoiceStart);
-    Paint();
+  Callback(mic_button_, LV_EVENT_CLICKED, [this] {
+    if (state_.dialog)
+      Open(UiPage::Home);
+    else
+      Send(UiAction::VoiceStart);
   });
-  Callback(mic_button_, LV_EVENT_RELEASED, [this] { StopVoice(); });
-  Callback(mic_button_, LV_EVENT_PRESS_LOST, [this] { StopVoice(); });
 }
 void ProductUi::ShowConversation() {
   if (conversation_)
@@ -338,7 +319,7 @@ void ProductUi::ShowConversation() {
   conversation_ = Box(root_, 0, 0, 480, 480, bg, 0);
   lv_obj_add_flag(conversation_, LV_OBJ_FLAG_CLICKABLE);
   Text(conversation_, 100, 66, 280, "完整对话", white, &sp_cn_26);
-  auto *scroll = Box(conversation_, 65, 124, 350, 243, panel, 22);
+  auto *scroll = Box(conversation_, 65, 124, 350, 232, panel, 22);
   lv_obj_add_flag(scroll, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
@@ -349,12 +330,14 @@ void ProductUi::ShowConversation() {
   conversation_heading_ = Text(scroll, 15, 90, 320, "助手回复", green);
   conversation_reply_ = Text(scroll, 18, 125, 314, "", white);
   lv_obj_set_style_text_align(conversation_reply_, LV_TEXT_ALIGN_LEFT, 0);
-  Button(conversation_, 139, 378, 202, 70, "返回语音", panel, [this] {
+  Button(conversation_, 102, 366, 134, 64, "退出对话", 0x842D38,
+         [this] { Open(UiPage::Home); }, true);
+  Button(conversation_, 244, 366, 134, 64, "返回语音", panel, [this] {
     auto *old = conversation_;
     conversation_ = conversation_transcript_ = conversation_reply_ =
         conversation_heading_ = nullptr;
     lv_obj_delete(old);
-  });
+  }, true);
   PaintConversation();
 }
 void ProductUi::PaintConversation() {
@@ -532,7 +515,7 @@ void ProductUi::Update(const UiState &state) {
   for (auto *slider : slider_objects_)
     if (slider && lv_slider_is_dragged(slider))
       dragging = true;
-  if (repaint_ && !dragging && !voice_held_)
+  if (repaint_ && !dragging)
     Build();
   else
     Paint();
@@ -640,10 +623,12 @@ void ProductUi::Paint() {
           LV_PART_MAIN);
   if (voice_status_) {
     const char *status[] = {
-        "连接后即可使用",   "准备就绪", "正在聆听 · 松手发送",
+        "连接后即可使用",   "准备就绪", "正在聆听",
         "正在处理，请稍候", "正在播报", "语音暂不可用"};
-    const bool listening = voice_held_ || state_.phase == 2;
-    const char *s = listening               ? status[2]
+    const bool listening = state_.dialog && state_.phase == 2;
+    if (listening && state_.idle_seconds > 0)
+      std::snprintf(text, sizeof(text), "正在聆听 · %d 秒后退出", state_.idle_seconds);
+    const char *s = listening ? (state_.idle_seconds > 0 ? text : "正在收音 · 说完自动发送")
                     : !state_.ai_enabled ? "语音已关闭，请在手机开启"
                     : !state_.factory_ready ? "设备等待出厂登记"
                     : !state_.wifi          ? "请先连接 Wi-Fi"
@@ -652,16 +637,13 @@ void ProductUi::Paint() {
                         ? state_.processing.c_str()
                         : status[std::clamp(state_.phase, 0, 5)];
     Label(voice_status_, s);
-    Label(transcript_, state_.transcript.empty() ? "按住下方麦克风说话"
+    Label(transcript_, state_.transcript.empty() ? "请直接说话"
                                                  : state_.transcript.c_str());
     Label(reply_,
           !state_.error.empty() ? state_.error.c_str() : state_.reply.c_str());
-    Label(mic_label_, listening ? "松手结束并发送"
-                      : state_.phase == 3 || state_.phase == 4
-                          ? "按住打断并说话"
-                          : "按住说话");
+    Label(mic_label_, state_.dialog ? "退出对话" : "开始对话");
     lv_obj_set_style_bg_color(mic_button_,
-                              lv_color_hex(listening ? 0x1D6554 : 0x25445A), 0);
+                              lv_color_hex(state_.dialog ? 0x842D38 : 0x1D6554), 0);
     const int level = std::clamp(state_.mic / 30, 0, 100);
     lv_bar_set_value(meter_, listening ? level : 0, LV_ANIM_OFF);
   }

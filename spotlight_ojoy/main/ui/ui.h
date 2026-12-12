@@ -9,7 +9,6 @@ namespace spotlight {
 enum class UiPage { Home, Voice, Lights, Modes, Settings, Pairing, Level, Channels, Batch };
 enum class UiAction {
   VoiceStart,
-  VoiceStop,
   CancelVoice,
   GroupToggle,
   Channel,
@@ -24,6 +23,8 @@ enum class UiAction {
   Calibrate
 };
 struct UiState {
+  bool dialog = false;
+  int idle_seconds = 0;
   int phase = 0, mic = 0, battery = -1, dial = 0;
   int brightness = 100, volume = 45, backlight = 80, color = 1;
   uint32_t mask = 0;
@@ -72,7 +73,6 @@ private:
                    const char *text, uint32_t fill, std::function<void()> tap, bool compact = false);
   lv_obj_t *Slider(int y, const char *text, int value, UiAction action);
   void Send(UiAction action, int value = 0);
-  void StopVoice();
   void ShowConversation();
   void PaintConversation();
   UiPage page_ = UiPage::Home;
@@ -91,7 +91,6 @@ private:
   bool horizon_valid_ = false;
   int swipe_x_ = 0, swipe_y_ = 0;
   bool swipe_active_ = false;
-  bool voice_held_ = false;
   lv_obj_t *conversation_ = nullptr, *conversation_transcript_ = nullptr;
   lv_obj_t *conversation_reply_ = nullptr, *conversation_heading_ = nullptr;
   bool repaint_ = true;

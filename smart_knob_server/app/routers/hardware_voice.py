@@ -7,6 +7,7 @@ import logging
 import re
 import secrets
 import time
+import unicodedata
 from contextlib import asynccontextmanager, suppress
 
 import httpx
@@ -26,6 +27,23 @@ router = APIRouter(tags=["Hardware Voice"])
 logger = logging.getLogger(__name__)
 _online: dict[str, 'Session'] = {}
 RPC_TIMEOUT_SEC = 8
+GOODBYE = "拜拜，有事再叫我。"
+_farewells: dict[str, list[bytes]] = {}
+
+
+def is_exit_phrase(text: str) -> bool:
+    # Match complete utterances only. "退出娱乐模式" is a light command.
+    text = unicodedata.normalize("NFKC", text).strip().lower()
+    text = re.sub(r"[\s,。.!、]+", "", text)
+    return bool(re.fullmatch(
+        r"(?:好了|好啦|谢谢你?|请你?|小北同学|小北)?(?:拜拜|拜拜啦|再见|回头见|下次聊|不聊了|先这样|"
+        r"退出|结束|(?:退出|关闭|结束)(?:当前|这次)?(?:语音(?:模式|助手|对话)?|对话|聊天)|"
+        r"bye|byebye|goodbye)(?:吧|了|啦|咯|谢谢)?", text))
+
+
+def clear_dialog(device_id: str):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM light_context WHERE device_id=? AND source='dial'", (device_id,))
 
 
 class HardwareAckError(Exception):
@@ -43,6 +61,8 @@ class Session:
         self.pcm = bytearray()
         self.listening = False
         self.manual = False
+        self.continuous = False
+        self.last_goodbye = 0
         self.speech = False
         self.quiet_bytes = 0
         self.turn_id = 0
@@ -104,6 +124,35 @@ class Session:
                     "audio": "文字回复已完成，语音下载或解码失败，请检查服务器网络及音频组件"}
         return self.stage + "_failed", messages.get(self.stage, "语音处理失败，请稍后重试")
 
+    async def farewell(self, turn: int):
+        # No light RPC, model or conversation quota. Only fixed phrases for
+        # the configured tone are cached. A new listen cancels playback.
+        try:
+            with get_conn() as conn:
+                tone = ensure_device(conn, self.device_id)["tone_id"]
+            packets = _farewells.get(tone)
+            if not packets:
+                async with asyncio.timeout(5):
+                    english = tone == "en_female_dora"
+                    speech = await synthesize("Bye! I'm here if you need me." if english else GOODBYE,
+                                              tone, "en" if english else "zh")
+                    packets = await download_reply(speech.audio_url)
+                if packets and sum(map(len, packets)) <= 128000:
+                    _farewells[tone] = packets
+            await self.send({"type": "goodbye", "turn": turn, "state": "start"})
+            # Give the display's control task time to accept the new playback
+            # generation before sending untagged binary frames.
+            await asyncio.sleep(0.08)
+            for packet in packets:
+                async with self.send_lock:
+                    await self.ws.send_bytes(packet)
+                await asyncio.sleep(len(packet) / 32000)
+            await self.send({"type": "goodbye", "turn": turn, "state": "stop"})
+        except Exception as error:
+            logger.warning("Goodbye skipped: %s", type(error).__name__)
+            with suppress(Exception):
+                await self.send({"type": "goodbye", "turn": turn, "state": "stop"})
+
     async def turn(self, pcm: bytes):
         started = time.monotonic()
         try:
@@ -114,10 +163,16 @@ class Session:
             async with self.phase("asr", "正在识别，请稍候"):
                 text = await recognize(pcm)
             if not text:
+                if self.continuous:
+                    await self.send({"type":"no_speech"})
+                    return
                 await self.send({"type": "tts", "state": "stop"})
                 await self.alert("没有听清，请靠近麦克风再说一次", code="asr_empty", stage="asr")
                 return
             await self.send({"type": "stt", "text": text})
+            if self.continuous and is_exit_phrase(text):
+                await self.send({"type": "conversation_exit"})
+                return
             async with self.phase("device_state", "正在读取设备状态"):
                 snapshot = await self.rpc("get_state", {})
                 if not isinstance(snapshot, dict):
@@ -174,6 +229,8 @@ class Session:
             rms(bytes(self.pcm)), self.speech)
         if len(self.pcm) >= 3200 and self.speech:
             self.job = asyncio.create_task(self.turn(bytes(self.pcm[:16000 * 2 * 15])))
+        elif self.continuous:
+            await self.send({"type": "no_speech"})
         else:
             await self.send({"type": "tts", "state": "stop"})
             await self.alert("没有听清，请靠近麦克风再说一次", code="recording_empty", stage="recording")
@@ -212,15 +269,25 @@ class Session:
             self.pcm.clear()
             self.speech, self.quiet_bytes = False, 0
             self.manual = data.get("mode") == "manual"
+            self.continuous = data.get("continuous") is True
             self.listening = True
         elif kind == "listen" and data.get("state") == "stop":
             if self.listening:
                 await self.finish_recording()
         elif kind == "abort":
+            if self.last_goodbye and data.get("goodbye_turn") == self.last_goodbye:
+                return
             await self.stop_job()
             self.listening = False
             self.pcm.clear()
-            await self.send({"type": "tts", "state": "stop"})
+            if data.get("end_dialog") is True:
+                clear_dialog(self.device_id)
+                turn = data.get("goodbye_turn")
+                if type(turn) is int and 0 < turn <= 0x3fffffff and turn != self.last_goodbye:
+                    self.last_goodbye = turn
+                    self.job = asyncio.create_task(self.farewell(turn))
+            else:
+                await self.send({"type": "tts", "state": "stop"})
 
 
 @router.websocket("/api/v1/hardware/voice")

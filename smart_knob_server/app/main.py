@@ -38,7 +38,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="SPOTLIGHT 2.0 Cloud API",
     description="车载智能语音旋钮 2.0（射灯 + 露营机构选配）FastAPI 后端：多轮记忆 AI 对话、套餐卡密与 OTA 管理",
-    version="2.3.1",
+    version="2.3.2",
     lifespan=lifespan,
 )
 

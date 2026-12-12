@@ -13,7 +13,7 @@ import httpx
 from ..config import settings
 from ..schemas import VoiceAction
 from .http_client import http_client
-from .light_language import NAMES, is_fast_light_command as is_fast_light_command, resolve
+from .light_language import NAMES, is_fast_light_command as is_fast_light_command, remember_model_question, resolve
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +77,7 @@ def _build_system_prompt(
         "你运行在车载智能语音旋钮 2.0 系统中，用户正在驾驶或露营。",
         "当前读数为" + _state_lines(context) + "。未上报或未知的状态不可猜测。白光亮度全局共享。",
         "查询、否定、条件句禁止调用控制工具。只在收到明确指令时操作。",
+        "一次只答用户问的内容，不要主动播报整车读数。缺少目标只追问要操作几号灯。",
         "射灯分组（bitmask）：0=前杠灯(1), 1=A柱直射(2), 2=A柱侧位(4), 3=顶灯(8), 4=前杠内侧(16), 5=前杠外侧(32), 6=右侧灯(64), 7=左侧灯(128)；主灯=15，辅助灯=240，全部=255。",
         "灯模式 act：0=关, 1=白光, 2=日行灯, 3=暖黄氛围灯, 4=爆闪, 5=微亮。",
         "用户要求开关灯、调亮度、开娱乐模式时，优先调用对应工具并给出简短确认回复。",
@@ -408,7 +409,9 @@ async def run_voice_agent(
                 or not re.search(r"打开|关掉|关闭|开启|开灯|关灯|全开|全关|切换|换成|设为|设置|调|亮一点|暗一点|"
                                  r"点亮|熄灭|只留|展开|收回|启动|停止|退出|\b(?:turn|switch|dim|set|enable|disable)\b", user_text, re.I)
             ):
-                return "未执行控制操作。" + _state_lines(context) + "。", [], "read_only"
+                return "灯光保持不变。请说灯组和动作。", [], "read_only"
+            if not actions:
+                remember_model_question(conn, device_row, user_text, reply, context, hardware=hardware)
             return reply, actions, "llm"
         except Exception as error:
             # 上游 LLM 异常时自动平滑降级到本地语义引擎，避免车内控灯不可用

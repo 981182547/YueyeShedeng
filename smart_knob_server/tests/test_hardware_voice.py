@@ -128,6 +128,47 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
     def events(self):
         return [call.args[0] for call in self.ws.send_json.await_args_list]
 
+    async def test_exit_is_exact_and_never_runs_a_control_or_chat(self):
+        self.session.continuous = True
+        for word in ("拜拜。", "再见！", "退出语音", "结束对话", "退出", "好了，拜拜"):
+            self.assertTrue(hw.is_exit_phrase(word), word)
+        for word in ("别退出", "退出娱乐模式", "你说拜拜是什么意思", "退出吗？", "关闭顶灯"):
+            self.assertFalse(hw.is_exit_phrase(word), word)
+        with patch.object(hw, "require_audio_decoder"), \
+             patch.object(hw, "recognize", new=AsyncMock(return_value="拜拜。")), \
+             patch.object(self.session, "rpc", new_callable=AsyncMock) as rpc, \
+             patch.object(hw, "voice_chat", new_callable=AsyncMock) as chat:
+            await self.session.turn(bytes(6400))
+            self.assertEqual(self.events()[-1]["type"], "conversation_exit")
+            rpc.assert_not_awaited()
+            chat.assert_not_awaited()
+
+    async def test_empty_follow_up_resumes_without_chat(self):
+        self.session.continuous = True
+        with patch.object(hw, "require_audio_decoder"), \
+             patch.object(hw, "recognize", new=AsyncMock(return_value="")), \
+             patch.object(hw, "voice_chat", new_callable=AsyncMock) as chat:
+            await self.session.turn(bytes(6400))
+            self.assertEqual(self.events()[-1]["type"], "no_speech")
+            chat.assert_not_awaited()
+
+    async def test_goodbye_uses_selected_tone_once_without_new_turn(self):
+        with patch.dict(hw._farewells, {}, clear=True), patch.object(hw, "clear_dialog") as clear, \
+             patch.object(hw, "get_conn"), patch.object(hw, "ensure_device", return_value={"tone_id":"zh_female_radio"}), \
+             patch.object(hw, "synthesize", new=AsyncMock(return_value=SimpleNamespace(audio_url="fake"))) as tts, \
+             patch.object(hw, "download_reply", new=AsyncMock(return_value=[bytes(640)])):
+            for turn in (6, 6, 8):
+                await self.session.handle({"text": json.dumps(
+                    {"type":"abort", "end_dialog":True, "goodbye_turn":turn})})
+                if self.session.job:
+                    await self.session.job
+            tts.assert_awaited_once_with(hw.GOODBYE, "zh_female_radio", "zh")
+            self.assertEqual(self.ws.send_bytes.await_count, 2)
+            self.assertEqual([(e["turn"], e["state"]) for e in self.events()],
+                             [(6, "start"), (6, "stop"), (8, "start"), (8, "stop")])
+            self.assertFalse(self.session.listening)
+            clear.assert_called_with(self.session.device_id)
+
     async def test_billing_error_stage_and_turn_without_fake_stt(self):
         with patch.object(hw, 'require_audio_decoder'), patch.object(hw, 'recognize',
             new=AsyncMock(side_effect=hardware_audio.AsrError(503, 'asr_billing', '语音识别服务欠费'))), \
@@ -260,6 +301,60 @@ class FastCommandTests(unittest.IsolatedAsyncioTestCase):
                 with patch("app.services.light_language.time.time", return_value=1e11):
                     self.assertFalse((await speak("左边"))[1])
                 llm.assert_not_awaited()
+
+    async def test_short_replies_reuse_only_the_live_question(self):
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(database, "settings", replace(database.settings, db_path=temp+"/test.db", firmware_dir=temp+"/fw")), \
+             patch.object(ai_agent, "settings", replace(ai_agent.settings, llm_api_key="test-only")), \
+             patch.object(ai_agent, "_call_llm", new_callable=AsyncMock) as llm:
+            database.init_db()
+            with database.get_conn() as conn:
+                device = database.ensure_device(conn, "SHORT")
+                async def ask(text, hw=True, mask=0, base=1):
+                    result = await ai_agent.run_voice_agent(conn, device, [], text, False,
+                        {"test_board": True, "ch_mask": mask, "mode": base, "battery_pct": 9}, hardware=hw)
+                    self.assertNotIn("圆屏电量", result[0])
+                    return [(a.groups, a.act) for a in result[1]]
+
+                for hw in (True, False):
+                    for i, numeral in enumerate("一二三四五六七八", 1):
+                        for target in (f"{i}号。", f"{numeral}号灯", str(i)):
+                            self.assertFalse(await ask("打开一组灯", hw, base=3))
+                            self.assertEqual(await ask(target, hw), [(1 << (i - 1), 3)])
+                    self.assertFalse(await ask("关闭", hw))
+                    self.assertEqual(await ask("就选二号", hw), [(2, 0)])
+                    self.assertFalse(await ask("顶灯", hw))
+                    self.assertEqual(await ask("爆闪。", hw, 0x44444444), [(8, 4)])
+                    self.assertEqual(await ask("爆闪。", hw, 0x44444444), [(255, 4)])
+                    self.assertEqual(await ask("黄光", hw, 0x1001), [(9, 3)])
+                    self.assertFalse(await ask("爆闪", hw))
+                    self.assertFalse(await ask("9号", hw))
+                    self.assertEqual(await ask("2号", hw), [(2, 4)])
+                    self.assertFalse(await ask("打开侧灯", hw))
+                    self.assertFalse(await ask("2号", hw))
+                    self.assertFalse(await ask("日行", hw, 0x1))
+                    self.assertEqual(await ask("七号", hw), [(64, 2)])
+                    self.assertFalse(await ask("打开", hw))
+                    self.assertFalse(await ask("取消", hw))
+                    self.assertFalse(await ask("2号", hw))
+                    self.assertEqual(await ask("关掉", hw), [(2, 0)])
+                    with patch("app.services.light_language.time.time", return_value=1):
+                        self.assertFalse(await ask("打开", hw))
+                    self.assertFalse(await ask("2号", hw))
+                    self.assertFalse(await ask("取消", hw))
+                await ask("打开", True)
+                await ask("关闭", False)
+                self.assertEqual(await ask("2号", True), [(2, 1)])
+                self.assertEqual(await ask("2号", False), [(2, 0)])
+                self.assertFalse(await ask("不要爆闪"))
+                llm.assert_not_awaited()
+
+                llm.return_value = ("你想打开几号灯？", [])
+                self.assertFalse(await ask("我想打开一组辅助照明灯试试"))
+                self.assertEqual(await ask("2号。"), [(2, 1)])
+                llm.assert_awaited_once()
+                llm.return_value = ("好的", [VoiceAction(type="group_set", groups=2, act=4)])
+                self.assertFalse(await ask("如果下雨就打开顶灯"))
 
     async def test_slow_model_does_not_block_light_commands_or_overdraw_quota(self):
         from app.routers import voice

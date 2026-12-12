@@ -1,7 +1,24 @@
 #include "../main/talk_request.h"
+#include "../main/conversation_gate.h"
 #include <cassert>
 #include <cstdio>
 int main() {
+  using Gate = spotlight::ConversationGate;
+  Gate gate;
+  gate.Reset(0);
+  for (int i = 0; i < 1000; ++i)
+    assert(gate.Feed(i * 30000, i == 50 ? 2300 : 25) == Gate::Wait);
+  assert(gate.Feed(30000000, 0) == Gate::Exit);
+  gate.Reset(0);
+  assert(gate.Feed(29890000, 1000) == Gate::Wait);
+  assert(gate.Feed(29920000, 1000) == Gate::Wait);
+  assert(gate.Feed(29950000, 1000) == Gate::Start);
+  assert(gate.Feed(30010000, 2100) == Gate::Stream);
+  assert(gate.Feed(30640000, 30) == Gate::Stream);
+  assert(gate.Feed(30670000, 30) == Gate::Stop);
+  gate.Reset(40000000);
+  assert(gate.Feed(69999999, 10) == Gate::Wait);
+  assert(gate.Feed(70000000, 10) == Gate::Exit);
   spotlight::TalkRequest request;
   const auto a = request.Press();
   assert(request.Held(a));

@@ -16,7 +16,6 @@ bool flush_ok_ = true;
 uint32_t flush_count_ = 0, last_count_ = 0;
 TouchEvents touches_;
 std::mutex touch_mutex_;
-std::function<void()> on_release_;
 void IRAM_ATTR TouchInterrupt(void *context) {
   BaseType_t woke = pdFALSE;
   vTaskNotifyGiveFromISR(static_cast<TaskHandle_t>(context), &woke);
@@ -39,22 +38,14 @@ void TouchTask(void *) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kTouchPollMs));
     ojoy::TouchPoint point{};
     const bool valid = devices_->ReadTouch(point);
-    bool released;
-    {
-      std::lock_guard<std::mutex> guard(touch_mutex_);
-      released = touches_.Sample(valid, point, esp_timer_get_time() / 1000);
-    }
-    // No LVGL/network work here. Voice release must not wait for a screen DMA.
-    if (released && on_release_)
-      on_release_();
+    std::lock_guard<std::mutex> guard(touch_mutex_);
+    touches_.Sample(valid, point, esp_timer_get_time() / 1000);
   }
 }
 } // namespace
-bool InitUiPort(ojoy::Screen &screen, ojoy::Devices &devices,
-                std::function<void()> on_release) {
+bool InitUiPort(ojoy::Screen &screen, ojoy::Devices &devices) {
   screen_ = &screen;
   devices_ = &devices;
-  on_release_ = std::move(on_release);
   lv_init();
   lv_tick_set_cb([]() -> uint32_t { return esp_timer_get_time() / 1000; });
   auto *display = lv_display_create(480, 480);

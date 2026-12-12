@@ -798,16 +798,18 @@ class AppState extends ChangeNotifier {
           }
           return;
         }
-        if (kind == 'finished' || kind == 'cancelled' || kind == 'listening') {
+        if (kind == 'finished' || kind == 'cancelled' ||
+            kind == 'listening' || kind == 'relistening') {
           final turn = event['turn'];
           if (turn is! int || turn < (_hardwareVoiceTurn ?? 0)) return;
-          if (kind == 'listening') {
+          if (kind == 'listening' || kind == 'relistening') {
             unawaited(stopSpeech());
-            _clearHardwareVoice();
+            if (kind == 'listening') _clearHardwareVoice();
+            voiceErrorText = '';
             _voiceActive = true;
             voiceProcessingText = zh
-                ? '正在聆听，松手发送'
-                : 'Listening. Release to send.';
+                ? '正在聆听，说完自动发送'
+                : 'Listening. Pause to send.';
           } else {
             _voiceActive = false;
             voiceProcessingText = '';
@@ -862,13 +864,12 @@ class AppState extends ChangeNotifier {
           if (text == null) return;
           voiceErrorText = '';
           voiceProcessingText = text.isEmpty ? s.voiceProcessing : text;
-          _toast(voiceProcessingText);
         } else if (event['event'] == 'stt') {
           if (text == null) return;
           lastVoiceTranscript = text;
+          lastVoiceReply = '';
           voiceErrorText = '';
           voiceProcessingText = s.voiceProcessing;
-          _toast(voiceProcessingText);
         } else if (event['event'] == 'reply') {
           if (text == null) return;
           voiceProcessingText = '';
