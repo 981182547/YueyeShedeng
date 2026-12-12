@@ -58,6 +58,9 @@ private:
   lv_obj_t *track_segments_[23]{}, *voice_ring_ = nullptr;
   lv_obj_t *horizon_line_ = nullptr;
   lv_point_precise_t horizon_points_[2]{};
+  bool horizon_valid_ = false;
+  int swipe_x_ = 0, swipe_y_ = 0;
+  bool swipe_active_ = false;
   bool voice_held_ = false;
   lv_obj_t *conversation_ = nullptr, *conversation_transcript_ = nullptr;
   lv_obj_t *conversation_reply_ = nullptr, *conversation_heading_ = nullptr;

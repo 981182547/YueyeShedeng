@@ -85,6 +85,7 @@ void ProductUi::Open(UiPage page) {
 lv_obj_t *ProductUi::Button(lv_obj_t *parent,int x,int y,int w,int h,const char *text,uint32_t fill,std::function<void()> tap) {
   auto *o=Box(parent,x,y,w,h,fill,h/2);
   lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_ext_click_area(o,4);
   lv_obj_set_style_bg_color(o,lv_color_hex(0x344A60),LV_STATE_PRESSED);
   lv_obj_set_style_border_color(o,lv_color_hex(line),0);
   lv_obj_set_style_border_width(o,1,0);
@@ -117,6 +118,7 @@ void ProductUi::Build() {
   lv_obj_remove_flag(root_,LV_OBJ_FLAG_SCROLLABLE);
   status_=main_value_=secondary_=voice_status_=transcript_=reply_=mic_label_=mic_button_=meter_=nullptr;
   voice_ring_=horizon_line_=nullptr;
+  horizon_valid_=false;
   conversation_=conversation_transcript_=conversation_reply_=conversation_heading_=nullptr;
   for(auto &o:group_buttons_)o=nullptr;
   for(auto &o:group_labels_)o=nullptr;
@@ -180,11 +182,19 @@ void ProductUi::BuildHome() {
     secondary_=Text(root_,75,294,330,"",muted);
   }
   Button(root_,137,335,206,43,"进入语音助手",panel,[this]{Open(UiPage::Voice);});
-  Callback(root_,LV_EVENT_GESTURE,[this]{
+  Callback(root_,LV_EVENT_PRESSED,[this]{
     auto *indev=lv_indev_active();if(!indev)return;
-    const auto dir=lv_indev_get_gesture_dir(indev);
-    if(dir==LV_DIR_LEFT||dir==LV_DIR_RIGHT)
-      Send(UiAction::Dial,(Dial(state_.dial)+(dir==LV_DIR_LEFT?1:5))%6);
+    lv_point_t point;lv_indev_get_point(indev,&point);
+    swipe_x_=point.x;swipe_y_=point.y;swipe_active_=true;
+  });
+  Callback(root_,LV_EVENT_PRESS_LOST,[this]{swipe_active_=false;});
+  Callback(root_,LV_EVENT_RELEASED,[this]{
+    auto *indev=lv_indev_active();if(!indev||!swipe_active_)return;
+    swipe_active_=false;
+    lv_point_t point;lv_indev_get_point(indev,&point);
+    const int dx=point.x-swipe_x_,dy=point.y-swipe_y_;
+    if(std::abs(dx)>=50&&std::abs(dx)>std::abs(dy))
+      Send(UiAction::Dial,(Dial(state_.dial)+(dx<0?1:5))%6);
   });
 }
 void ProductUi::BuildVoice() {
@@ -330,9 +340,14 @@ void ProductUi::Paint() {
   }
   if(horizon_line_) {
     const double a=std::clamp(double(state_.roll),-65.,65.)*3.14159265/180.;
-    horizon_points_[0]={int32_t(85-53*std::cos(a)),int32_t(84-53*std::sin(a))};
-    horizon_points_[1]={int32_t(85+53*std::cos(a)),int32_t(84+53*std::sin(a))};
-    lv_line_set_points(horizon_line_,horizon_points_,2);lv_obj_invalidate(horizon_line_);
+    const lv_point_precise_t first{int32_t(85-53*std::cos(a)),int32_t(84-53*std::sin(a))};
+    const lv_point_precise_t last{int32_t(85+53*std::cos(a)),int32_t(84+53*std::sin(a))};
+    if(!horizon_valid_ || first.x!=horizon_points_[0].x || first.y!=horizon_points_[0].y ||
+       last.x!=horizon_points_[1].x || last.y!=horizon_points_[1].y) {
+      lv_obj_invalidate(horizon_line_);
+      horizon_points_[0]=first;horizon_points_[1]=last;horizon_valid_=true;
+      lv_line_set_points(horizon_line_,horizon_points_,2);
+    }
   }
   if(secondary_) {
     if(Dial(state_.dial)==0)std::snprintf(text,sizeof(text),"俯仰 %+.1f°  ·  电量 %s",state_.pitch,battery);

@@ -130,10 +130,17 @@ bool Devices::Write(uint8_t address, uint8_t reg, uint8_t value) {
 }
 
 TouchPoint Devices::Touch() {
+    TouchPoint point{};
+    ReadTouch(point, 30);
+    return point;
+}
+
+bool Devices::ReadTouch(TouchPoint& point, int timeout_ms) {
     uint8_t reg = 0xe0, data[3]{};
-    if (!touch_ || i2c_master_transmit_receive(touch_, &reg, 1, data, sizeof(data), 30) != ESP_OK)
-        return {};
-    return DecodeTouch(data, sizeof(data));
+    if (!touch_ || i2c_master_transmit_receive(touch_, &reg, 1, data, sizeof(data), timeout_ms) != ESP_OK)
+        return false;
+    point = DecodeTouch(data, sizeof(data));
+    return !(data[0] & 3) || point.down;
 }
 
 bool Screen::ColorDone(esp_lcd_panel_io_handle_t, esp_lcd_panel_io_event_data_t*, void* context) {

@@ -2,7 +2,11 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_intr_alloc.h"
+#include "freertos/task.h"
+#include "input_policy.h"
 #include "refresh_policy.h"
+#include <mutex>
 
 namespace spotlight {
 namespace {
@@ -10,10 +14,47 @@ ojoy::Screen *screen_;
 ojoy::Devices *devices_;
 bool flush_ok_ = true;
 uint32_t flush_count_ = 0, last_count_ = 0;
+TouchEvents touches_;
+std::mutex touch_mutex_;
+std::function<void()> on_release_;
+void IRAM_ATTR TouchInterrupt(void *context) {
+  BaseType_t woke = pdFALSE;
+  vTaskNotifyGiveFromISR(static_cast<TaskHandle_t>(context), &woke);
+  if (woke)
+    portYIELD_FROM_ISR();
+}
+void TouchTask(void *) {
+  auto error = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+  if (error == ESP_OK || error == ESP_ERR_INVALID_STATE) {
+    error = gpio_set_intr_type(ojoy::kTouchInt, GPIO_INTR_NEGEDGE);
+    if (error == ESP_OK)
+      error = gpio_isr_handler_add(ojoy::kTouchInt, TouchInterrupt,
+                                   xTaskGetCurrentTaskHandle());
+    if (error == ESP_OK)
+      error = gpio_intr_enable(ojoy::kTouchInt);
+  }
+  ESP_LOGI("SPOTLIGHT-UI", "Touch core=%d GPIO10 IRQ=%s, fallback=%u ms",
+           xPortGetCoreID(), esp_err_to_name(error), unsigned(kTouchPollMs));
+  while (true) {
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kTouchPollMs));
+    ojoy::TouchPoint point{};
+    const bool valid = devices_->ReadTouch(point);
+    bool released;
+    {
+      std::lock_guard<std::mutex> guard(touch_mutex_);
+      released = touches_.Sample(valid, point, esp_timer_get_time() / 1000);
+    }
+    // No LVGL/network work here. Voice release must not wait for a screen DMA.
+    if (released && on_release_)
+      on_release_();
+  }
+}
 } // namespace
-bool InitUiPort(ojoy::Screen &screen, ojoy::Devices &devices) {
+bool InitUiPort(ojoy::Screen &screen, ojoy::Devices &devices,
+                std::function<void()> on_release) {
   screen_ = &screen;
   devices_ = &devices;
+  on_release_ = std::move(on_release);
   lv_init();
   lv_tick_set_cb([]() -> uint32_t { return esp_timer_get_time() / 1000; });
   auto *display = lv_display_create(480, 480);
@@ -43,14 +84,13 @@ bool InitUiPort(ojoy::Screen &screen, ojoy::Devices &devices) {
   auto *input = lv_indev_create();
   if (!input)
     return false;
-  lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
+  ConfigureTouchInput(input);
   lv_indev_set_read_cb(input, [](lv_indev_t *, lv_indev_data_t *data) {
-    auto point = devices_->Touch();
-    data->state = point.down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-    data->point.x = point.x;
-    data->point.y = point.y;
+    std::lock_guard<std::mutex> guard(touch_mutex_);
+    ReportTouch(data, touches_.Read(lv_tick_get()));
   });
-  return true;
+  return xTaskCreatePinnedToCore(TouchTask, "touch", 4096, nullptr, 4, nullptr,
+                                 0) == pdPASS;
 }
 void UiTick() { lv_timer_handler(); }
 bool RefreshUiNow() {

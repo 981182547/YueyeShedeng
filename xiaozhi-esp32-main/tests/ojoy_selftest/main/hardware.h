@@ -20,6 +20,7 @@ public:
     bool Read(uint8_t address, uint8_t reg, uint8_t* out, size_t size);
     bool Write(uint8_t address, uint8_t reg, uint8_t value);
     TouchPoint Touch();
+    bool ReadTouch(TouchPoint& point, int timeout_ms = 6);
     bool present(uint8_t address) const { return present_[address]; }
     bool imu_ok() const { return imu_ok_; }
     uint8_t imu_address() const { return imu_address_; }

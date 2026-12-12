@@ -25,6 +25,8 @@
 #include <vector>
 
 namespace {
+static_assert(CONFIG_FREERTOS_NUMBER_OF_CORES == 2, "OJoy requires both CPU cores");
+static_assert(CONFIG_ESP_MAIN_TASK_AFFINITY == 1, "OJoy UI must run on core 1");
 constexpr char TAG[] = "SPOTLIGHT";
 constexpr int kSamples = 480;
 enum Phase { Offline, Idle, Listening, Thinking, Speaking, Error };
@@ -163,6 +165,17 @@ void Save(const char *key, const std::string &value) {
     nvs_commit(nvs);
     nvs_close(nvs);
   }
+}
+void SaveUiSettings() {
+  nvs_handle_t nvs;
+  if (nvs_open("spotlight", NVS_READWRITE, &nvs) != ESP_OK)
+    return;
+  nvs_set_str(nvs, "dial", std::to_string(requested_dial.load()).c_str());
+  nvs_set_str(nvs, "volume", std::to_string(audio.volume.load()).c_str());
+  nvs_set_str(nvs, "backlight", std::to_string(display_light.load()).c_str());
+  nvs_set_str(nvs, "mode", std::to_string(selected_mode.load()).c_str());
+  nvs_commit(nvs);
+  nvs_close(nvs);
 }
 std::string Load(const char *key, const char *fallback = "") {
   nvs_handle_t nvs;
@@ -848,7 +861,7 @@ void Report() {
                        uint8_t(snapshot.mask >> 8), uint8_t(snapshot.mask), 3});
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.4.1");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.4.2");
   if (displayed_dial >= 0)
     cJSON_AddNumberToObject(telemetry, "dial", displayed_dial);
   cJSON_AddBoolToObject(telemetry, "flk", false);
@@ -999,7 +1012,8 @@ extern "C" void app_main() {
   OJoyBle::Start(Enqueue);
   auto task = [](TaskFunction_t fn, const char *label, uint32_t stack,
                  UBaseType_t priority) {
-    if (xTaskCreate(fn, label, stack, nullptr, priority, nullptr) != pdPASS)
+    if (xTaskCreatePinnedToCore(fn, label, stack, nullptr, priority, nullptr,
+                                0) != pdPASS)
       ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
   };
   task(ControlTask, "control", 8192, 4);
@@ -1007,14 +1021,17 @@ extern "C" void app_main() {
   task(CaptureTask, "capture", 8192, 5);
   task(PlaybackTask, "playback", 4096, 5);
   task(ReportTask, "telemetry", 6144, 3);
-  ESP_ERROR_CHECK(spotlight::InitUiPort(screen, devices) ? ESP_OK
-                                                         : ESP_ERR_NO_MEM);
+  ESP_ERROR_CHECK(spotlight::InitUiPort(screen, devices, StopRecording)
+                      ? ESP_OK
+                      : ESP_ERR_NO_MEM);
   spotlight::ProductUi ui;
   ui.Init(TouchAction);
   int last_backlight = -1;
   int64_t settings_due = 0, dial_retry = 0;
   ESP_LOGI(TAG, "Touch UI ready for %s; no physical lamp or motor outputs",
            device_id.c_str());
+  ESP_LOGI(TAG, "UI core=%d; touch/audio/network tasks pinned to core 0",
+           xPortGetCoreID());
   while (true) {
     const auto now = esp_timer_get_time();
     spotlight::UiState view;
@@ -1069,12 +1086,9 @@ extern "C" void app_main() {
     if (settings_dirty.exchange(false))
       settings_due = now + 1000000;
     if (settings_due && now >= settings_due) {
-      Save("dial", std::to_string(requested_dial.load()));
-      Save("volume", std::to_string(audio.volume.load()));
-      Save("backlight", std::to_string(display_light.load()));
-      Save("mode", std::to_string(selected_mode.load()));
+      SaveUiSettings();
       settings_due = 0;
     }
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(2));
   }
 }

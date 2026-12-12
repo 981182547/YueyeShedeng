@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "refresh_policy.h"
+#include "input_policy.h"
 #define LODEPNG_NO_COMPILE_CPP
 #include "src/libs/lodepng/lodepng.h"
 #include <algorithm>
@@ -24,8 +25,7 @@ std::array<uint16_t,spotlight::kUiBufferBytes/2> draw_buffer{};
 std::array<uint16_t,side*side> pixels{};
 lv_display_t *display=nullptr;
 lv_indev_t *pointer=nullptr;
-lv_point_t touch{0,0};
-bool down=false;
+spotlight::TouchEvents touch_events;
 int checks=0,flushes=0;
 void Check(bool ok,const char *message) {
   ++checks;
@@ -42,7 +42,7 @@ void Flush(lv_display_t *d,const lv_area_t *a,uint8_t *data) {
   ++flushes;lv_display_flush_ready(d);
 }
 void ReadPointer(lv_indev_t *,lv_indev_data_t *data) {
-  data->point=touch;data->state=down?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;
+  spotlight::ReportTouch(data,touch_events.Read(lv_tick_get()));
 }
 void Advance(ProductUi &ui,const UiState &s,int ms=35) {
   for(int elapsed=0;elapsed<ms;elapsed+=5) {
@@ -51,7 +51,7 @@ void Advance(ProductUi &ui,const UiState &s,int ms=35) {
   lv_refr_now(display);
 }
 void Pointer(ProductUi &ui,const UiState &s,int x,int y,bool pressed,int ms=40) {
-  touch={x,y};down=pressed;Advance(ui,s,ms);
+  touch_events.Sample(true,{pressed,x,y},lv_tick_get());Advance(ui,s,ms);
 }
 lv_obj_t *FindLabel(lv_obj_t *root,const std::string &text) {
   if(lv_obj_check_type(root,&lv_label_class)&&text==lv_label_get_text(root))return root;
@@ -74,6 +74,15 @@ void Tap(ProductUi &ui,const UiState &s,const char *text) {
   lv_area_t area;lv_obj_get_coords(lv_obj_get_parent(label),&area);
   const int x=(area.x1+area.x2)/2,y=(area.y1+area.y2)/2;
   Pointer(ui,s,x,y,true);Pointer(ui,s,x,y,false);
+}
+void BufferedTap(ProductUi &ui,const UiState &s,const char *text) {
+  auto *label=FindLabel(lv_screen_active(),text);Check(label!=nullptr,text);
+  lv_area_t area;lv_obj_get_coords(lv_obj_get_parent(label),&area);
+  const auto now=lv_tick_get();
+  touch_events.Sample(true,{true,int((area.x1+area.x2)/2),int((area.y1+area.y2)/2)},now+5);
+  touch_events.Sample(true,{false,0,0},now+17);
+  lv_tick_inc(80); // Both physical edges happened while the UI was occupied.
+  Advance(ui,s,25);
 }
 void CheckText(lv_obj_t *root) {
   if(lv_obj_check_type(root,&lv_label_class)) {
@@ -128,7 +137,7 @@ int main(int argc,char **argv) {
   lv_init();display=lv_display_create(side,side);
   spotlight::ConfigureDisplayRefresh(display,draw_buffer.data());
   lv_display_set_flush_cb(display,Flush);
-  pointer=lv_indev_create();lv_indev_set_type(pointer,LV_INDEV_TYPE_POINTER);
+  pointer=lv_indev_create();spotlight::ConfigureTouchInput(pointer);
   lv_indev_set_read_cb(pointer,ReadPointer);lv_indev_set_display(pointer,display);
   lv_indev_set_long_press_time(pointer,400);
   UiState state;state.battery=78;state.brightness=72;state.volume=45;state.backlight=80;
@@ -158,6 +167,8 @@ int main(int argc,char **argv) {
     CheckText(lv_screen_active());
   }
   state.dial=0;Advance(ui,state);
+  const int idle_flushes=flushes;Advance(ui,state,200);
+  Check(flushes==idle_flushes,"idle attitude screen does not redraw continuously");
   for(int i=0;i<40;++i) {
     state.roll=(i%2?1:-1)*(i+3);state.pitch=i*0.37f;state.battery=i%2?100:7;
     Advance(ui,state);
@@ -166,7 +177,8 @@ int main(int argc,char **argv) {
   const auto dynamic_frame=pixels;
   ui.Open(UiPage::Settings);Advance(ui,state);ui.Open(UiPage::Home);Advance(ui,state);
   Check(dynamic_frame==pixels,"partial pose/text updates equal a clean screen without stale pixels");
-  Tap(ui,state,"进入语音助手");
+  BufferedTap(ui,state,"进入语音助手");
+  Check(ui.page()==UiPage::Voice,"12ms tap survives an 80ms render delay");
   Check(ui.page()==UiPage::Voice,"home voice shortcut action");
   state.transcript="打开前杠和顶灯，亮度调到七成";
   state.reply="已为你开启，准备出发。";Advance(ui,state);CheckText(lv_screen_active());
@@ -208,6 +220,18 @@ int main(int argc,char **argv) {
   Check(lv_screen_active()==lights_root,"mode update does not rebuild page");
   CheckText(lv_screen_active());gallery.push_back(Frame());Save(output/"lights.png",gallery.back());
   auto *slider=Slider();Check(lv_slider_get_min_value(slider)==0,"brightness supports zero");
+  auto CheckSliderRelease=[&](int index,int &value){
+    auto *control=Slider(index);lv_area_t a;lv_obj_get_coords(control,&a);
+    const int y=(a.y1+a.y2)/2;
+    for(int end:{int(a.x2+3),int(a.x1),int(a.x2+3)}) {
+      Pointer(ui,state,(a.x1+a.x2)/2,y,true);
+      Pointer(ui,state,end,y,true);
+      Pointer(ui,state,0,0,false); // Real CHSC6417 lift reports no coordinates.
+      Check(value==(end>a.x2?100:lv_slider_get_min_value(control)),
+            "slider preserves release position and can move again after minimum");
+    }
+  };
+  CheckSliderRelease(0,state.brightness);
   Pointer(ui,state,235,344,true);
   Pointer(ui,state,255,344,true); // LVGL starts dragging after its movement threshold.
   Check(lv_slider_is_dragged(slider),"real pointer holds brightness slider");
@@ -232,6 +256,8 @@ int main(int argc,char **argv) {
   }
   Save(output/"battery_unknown.png",Frame());state.battery=78;state.dial=0;
   ui.Open(UiPage::Settings);Advance(ui,state);
+  CheckSliderRelease(0,state.volume);
+  CheckSliderRelease(1,state.backlight);
   Check(lv_slider_get_min_value(Slider(0))==0,"volume supports mute");
   Check(lv_slider_get_min_value(Slider(1))==5,"backlight minimum five");
   state.volume=0;Advance(ui,state);Check(lv_slider_get_value(Slider(0))==0,"mute reflects external state");
@@ -242,11 +268,12 @@ int main(int argc,char **argv) {
   Check(ui.page()==UiPage::Settings&&actions.size()==before_pairing,"pairing cancel sends no allow action");
   Tap(ui,state,"更换手机");Tap(ui,state,"允许绑定");
   Check(ui.page()==UiPage::Settings&&actions.back().action==UiAction::AllowPairing,"pairing requires explicit allow");
-  // Exercise real LVGL gesture detection, without synthetic LV_EVENT_GESTURE.
+  // Exercise actual pointer displacement, including a pause before finger-up.
   ui.Open(UiPage::Home);Advance(ui,state);state.dial=0;Advance(ui,state);
   Pointer(ui,state,315,245,true);
   for(int x=295;x>=135;x-=20)Pointer(ui,state,x,245,true,20);
-  Pointer(ui,state,135,245,false);
+  Advance(ui,state,100);
+  Pointer(ui,state,0,0,false);
   Check(state.dial==1,"touch swipe switches dial");
   const int old_dial=state.dial;Tap(ui,state,"设置");Tap(ui,state,"切换表盘");
   Check(ui.page()==UiPage::Home&&state.dial==(old_dial+1)%6,"all dial selection reachable from screen");

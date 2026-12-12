@@ -26,6 +26,8 @@ jobs:
           /tmp/talk-tests
           g++ -std=c++17 -O2 -Wall -Wextra -Werror spotlight_ojoy/host_tests/test_display_transfer.cc -o /tmp/display-tests
           /tmp/display-tests
+          g++ -std=c++17 -Wall -Wextra -Werror -Ixiaozhi-esp32-main/tests/ojoy_selftest/main spotlight_ojoy/host_tests/test_touch_events.cc -o /tmp/touch-tests
+          /tmp/touch-tests
       - working-directory: smart_knob_server
         env:
           DB_PATH: /tmp/ojoy-ci.db
