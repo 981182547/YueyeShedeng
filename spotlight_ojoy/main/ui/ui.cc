@@ -140,7 +140,7 @@ void ProductUi::Build() {
       mic_label_ = mic_button_ = meter_ = nullptr;
   horizon_line_ = nullptr;
   horizon_valid_ = false;
-  modes_label_ = level_hint_ = nullptr;
+  modes_label_ = level_hint_ = level_reading_ = settings_title_ = nullptr;
 
   conversation_ = conversation_transcript_ = conversation_reply_ =
       conversation_heading_ = nullptr;
@@ -443,7 +443,7 @@ lv_obj_t *ProductUi::Slider(int y, const char *text, int value,
   return slider;
 }
 void ProductUi::BuildSettings() {
-  Text(root_, 100, 39, 280, "设备设置", white, &sp_cn_26);
+  settings_title_ = Text(root_, 100, 39, 280, "设备设置", white, &sp_cn_26);
   Slider(108, "音量", state_.volume, UiAction::Volume);
   Slider(188, "屏幕", state_.backlight, UiAction::Backlight);
   Button(root_, 44, 244, 191, 85, "允许新手机", panel,
@@ -458,8 +458,9 @@ void ProductUi::BuildSettings() {
          [this] { Open(UiPage::Home); });
 }
 void ProductUi::BuildLevel() {
-  Text(root_, 100, 62, 280, "水平归零", white, &sp_cn_26);
-  Text(root_, 60, 122, 360, "车辆停在平地后保持设备静止", muted);
+  Text(root_, 100, 48, 280, "水平归零", white, &sp_cn_26);
+  Text(root_, 60, 94, 360, "车辆停在平地后保持设备静止", muted);
+  level_reading_ = Text(root_, 50, 136, 380, "", white);
   level_hint_ = Text(root_, 42, 179, 396, "", green, &sp_cn_26);
   Button(root_, 74, 250, 332, 89, "设为水平", 0x205777, [this] {
     if (state_.level_status != LevelStatus::Sampling)
@@ -499,11 +500,22 @@ void ProductUi::Paint() {
   char text[192], battery[16];
   Battery(battery, sizeof(battery), state_.battery);
   const auto accent = accents[Dial(state_.dial)];
+  if (settings_title_)
+    Label(settings_title_, state_.settings_ok ? "设备设置" : "保存失败，请重试");
   if (level_hint_) {
+    if (state_.pose_valid)
+      std::snprintf(text, sizeof(text), "侧倾 %+.1f°   ·   俯仰 %+.1f°",
+                    state_.roll, state_.pitch);
+    Label(level_reading_, state_.pose_valid ? text : "--");
+    const bool error = !state_.pose_valid ||
+                       state_.level_status >= LevelStatus::Moving;
+    lv_obj_set_style_text_color(level_hint_, lv_color_hex(error ? 0xFFB05A : green), 0);
     const char *hints[] = {"准备就绪",         "正在采样，请保持静止",
                            "已保存水平基准",   "检测到晃动，请重试",
                            "姿态传感器不可用", "保存失败，请重试"};
-    Label(level_hint_, !state_.pose_valid ? "姿态传感器不可用"
+    Label(level_hint_, state_.level_status == LevelStatus::Ready && state_.has_reference && state_.pose_valid
+                           ? "已保存水平基准"
+                       : !state_.pose_valid ? "姿态传感器不可用"
                                           : hints[int(state_.level_status)]);
   }
   if (status_) {

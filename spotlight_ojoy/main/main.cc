@@ -19,6 +19,7 @@
 #include "ui/port.h"
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -42,6 +43,8 @@ struct Instrument {
   spotlight::Pose pose;
   spotlight::LevelStatus status = spotlight::LevelStatus::Ready;
   uint32_t request = 0;
+  bool calibrated = false;
+  uint32_t operation = 0;
 };
 Instrument instrument;
 std::mutex instrument_mutex;
@@ -54,7 +57,10 @@ void RequestLevel(uint32_t id) {
   if (level_request.compare_exchange_strong(empty, id))
     instrument_dirty = true;
 }
-std::atomic<bool> settings_dirty{false};
+std::atomic<bool> settings_dirty{false}, settings_ok{true};
+std::atomic<bool> light_dirty{true}, wifi_dirty{true};
+std::atomic<bool> wifi_configured{false}, scanning{false};
+esp_netif_t *station = nullptr;
 std::atomic<int> level{0};
 std::atomic<int> wifi_state{0};
 std::atomic<bool> ai_enabled{true};
@@ -175,24 +181,26 @@ void DisconnectVoice() {
   phase = Offline;
   ending = true;
 }
-void Save(const char *key, const std::string &value) {
+bool Save(const char *key, const std::string &value) {
   nvs_handle_t nvs;
-  if (nvs_open("spotlight", NVS_READWRITE, &nvs) == ESP_OK) {
-    nvs_set_str(nvs, key, value.c_str());
-    nvs_commit(nvs);
-    nvs_close(nvs);
-  }
+  if (nvs_open("spotlight", NVS_READWRITE, &nvs) != ESP_OK) return false;
+  const bool ok = nvs_set_str(nvs, key, value.c_str()) == ESP_OK &&
+                  nvs_commit(nvs) == ESP_OK;
+  nvs_close(nvs);
+  return ok;
 }
-void SaveUiSettings() {
+bool SaveUiSettings() {
   nvs_handle_t nvs;
   if (nvs_open("spotlight", NVS_READWRITE, &nvs) != ESP_OK)
-    return;
-  nvs_set_str(nvs, "dial", std::to_string(requested_dial.load()).c_str());
-  nvs_set_str(nvs, "volume", std::to_string(audio.volume.load()).c_str());
-  nvs_set_str(nvs, "backlight", std::to_string(display_light.load()).c_str());
-  nvs_set_str(nvs, "mode", std::to_string(selected_mode.load()).c_str());
-  nvs_commit(nvs);
+    return false;
+  const auto save = [&](const char *key, int value) {
+    return nvs_set_str(nvs, key, std::to_string(value).c_str()) == ESP_OK;
+  };
+  const bool ok = save("dial", requested_dial) && save("volume", audio.volume) &&
+                  save("backlight", display_light) && save("mode", selected_mode) &&
+                  nvs_commit(nvs) == ESP_OK;
   nvs_close(nvs);
+  return ok;
 }
 std::string Load(const char *key, const char *fallback = "") {
   nvs_handle_t nvs;
@@ -253,6 +261,7 @@ bool Apply(cJSON *array) {
     selected_mode = mode;
     settings_dirty = true;
   }
+  light_dirty = true;
   report_dirty = true;
   return true;
 }
@@ -292,13 +301,14 @@ void WifiConfig() {
   wifi_config_t cfg{};
   {
     std::lock_guard<std::mutex> guard(config_mutex);
-    std::strncpy(reinterpret_cast<char *>(cfg.sta.ssid), ssid.c_str(),
-                 sizeof(cfg.sta.ssid) - 1);
+    std::memcpy(cfg.sta.ssid, ssid.data(), std::min(sizeof(cfg.sta.ssid), ssid.size()));
     std::strncpy(reinterpret_cast<char *>(cfg.sta.password), password.c_str(),
                  sizeof(cfg.sta.password) - 1);
   }
   esp_wifi_disconnect();
   wifi_state = 1;
+  wifi_dirty = true;
+  wifi_configured = true;
   esp_wifi_set_config(WIFI_IF_STA, &cfg);
   esp_wifi_connect();
 }
@@ -307,11 +317,16 @@ void WifiEvent(void *, esp_event_base_t base, int32_t id, void *data) {
   if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     wifi_up = true;
     wifi_state = 2;
+    Enqueue(0xf5, {});
+    wifi_dirty = true;
+    report_dirty = true;
     reconnect = true;
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+    scanning = false;
     Enqueue(0xf4, {});
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
     wifi_up = false;
+    wifi_dirty = true;
     const auto reason =
         static_cast<wifi_event_sta_disconnected_t *>(data)->reason;
     wifi_state = (reason == WIFI_REASON_AUTH_FAIL ||
@@ -472,11 +487,30 @@ void HandleSocket(cJSON *json, uint32_t epoch) {
     NotifyEvent(event_name, event_text, turn);
 }
 void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
+  if (op == 0xf5) {
+    // Keep the last working network through a failed credentials change.
+    wifi_ap_record_t ap{};
+    if (!wifi_up || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return;
+    bool ok = false;
+    {
+      std::lock_guard<std::mutex> guard(config_mutex);
+      if (ssid != reinterpret_cast<const char *>(ap.ssid)) return;
+      nvs_handle_t nvs;
+      if (nvs_open("spotlight", NVS_READWRITE, &nvs) == ESP_OK) {
+        ok = nvs_set_str(nvs, "ssid", ssid.c_str()) == ESP_OK &&
+             nvs_set_str(nvs, "password", password.c_str()) == ESP_OK &&
+             nvs_commit(nvs) == ESP_OK;
+        nvs_close(nvs);
+      }
+    }
+    if (!ok) Event("wifi_error", "网络已连接，但未能保存配网信息");
+    return;
+  }
   if (op == 0xf4) {
     uint16_t count = 12;
     wifi_ap_record_t results[12]{};
     if (esp_wifi_scan_get_ap_records(&count, results) != ESP_OK)
-      return;
+      count = 0;
     auto *list = cJSON_CreateArray();
     for (int i = 0; i < count; ++i) {
       auto *ap = cJSON_CreateObject();
@@ -490,6 +524,7 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
     return;
   }
   if (op == 0xf2) {
+    light_dirty = wifi_dirty = instrument_dirty = true;
     std::lock_guard<std::mutex> guard(config_mutex);
     local_authorized = false;
     ble_nonce = identity::Random(32);
@@ -499,6 +534,7 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
   }
   if (op == 0xf3) {
     pairing_until = esp_timer_get_time() + 120000000;
+    report_dirty = true;
     Event("pairing_open", "已允许新手机绑定，2 分钟内有效");
     return;
   }
@@ -568,6 +604,7 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
                                            "local|" + device_id + "|" +
                                                ble_nonce + "|" + client))) {
       local_authorized = true;
+      report_dirty = true;
       // A fresh nonce is generated for every BLE connection.
       Event("local_ready");
     } else
@@ -592,14 +629,19 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
         std::lock_guard<std::mutex> guard(config_mutex);
         ssid = network;
         password = key;
-        Save("ssid", ssid);
-        Save("password", password);
+
       }
       WifiConfig();
+    } else {
+      Event("wifi_error", "请检查热点名称和密码长度");
     }
   } else if (op == 0x39 && json) {
     // App writes the same config to the shared cloud device ID.
-    Save("ai_config", Encode(json));
+    if (!Save("ai_config", Encode(json))) {
+      Event("ai_save_failed");
+      cJSON_Delete(json);
+      return;
+    }
     ai_enabled = cJSON_IsTrue(cJSON_GetObjectItem(json, "enabled"));
     if (!ai_enabled) {
       std::lock_guard<std::mutex> guard(voice_mutex);
@@ -608,6 +650,7 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
       ending = true;
     }
     Event("ai_saved");
+    report_dirty = true;
   } else if (op == 0x37 && (data.empty() || data.size() == 4)) {
     uint32_t id = 0;
     for (auto byte : data)
@@ -627,12 +670,18 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
     requested_dial = data[0];
     settings_dirty = true;
     // telemetry.dial is changed by the UI task only after a successful flush.
-  } else if (op == 0x15)
+  } else if (op == 0x15) {
     report_dirty = true;
-  else if (op == 0x30) {
+    light_dirty = true;
+    wifi_dirty = true;
+    instrument_dirty = true;
+  } else if (op == 0x30) {
     wifi_scan_config_t scan{};
     scan.show_hidden = false;
-    esp_wifi_scan_start(&scan, false); // Never block voice RPC acknowledgments.
+    if (!scanning.exchange(true) && esp_wifi_scan_start(&scan, false) != ESP_OK) {
+      scanning = false;
+      Event("wifi_error", "热点扫描暂不可用，请稍后重试");
+    }
   } else {
     std::lock_guard<std::mutex> guard(state_mutex);
     if (op == 0x11 && data.size() == 4) {
@@ -664,7 +713,8 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
     else if (op >= 0x40 &&
              op <= 0x43) { /* No motor output on this test board. */
     }
-    report_dirty = true;
+    light_dirty = true;
+    if (op == 0x16) report_dirty = true;
   }
   cJSON_Delete(json);
 }
@@ -683,7 +733,7 @@ void NetworkTask(void *) {
   int64_t next_activation = 0, offline_since = 0, last_ping = 0;
   while (true) {
     if (!wifi_up) {
-      if (++retry % 5 == 0)
+      if (wifi_configured && !scanning && ++retry % 5 == 0)
         esp_wifi_connect();
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
@@ -913,22 +963,31 @@ bool SaveReference(spotlight::Gravity v) {
 }
 void InstrumentTask(void *) {
   spotlight::Attitude filter;
+  Instrument next;
+  int64_t settle_until = 0;
   nvs_handle_t nvs;
   if (nvs_open("spotlight", NVS_READONLY, &nvs) == ESP_OK) {
     spotlight::Gravity zero;
     size_t size = sizeof(zero);
     if (nvs_get_blob(nvs, "imu_zero_v1", &zero, &size) == ESP_OK &&
-        size == sizeof(zero))
+        size == sizeof(zero) && zero.Unit()) {
       filter.Restore(zero);
+      next.calibrated = true;
+      ESP_LOGI(TAG, "Level reference restored");
+    }
     nvs_close(nvs);
   }
-  Instrument next;
   while (true) {
     const uint32_t id = level_request.load();
-    if (id && filter.status != spotlight::LevelStatus::Sampling) {
+    if (id && !settle_until) {
+      // Let a tap on the screen settle before taking the 32 measurements.
+      settle_until = esp_timer_get_time() + 350000;
+      ++next.operation;
       next.request = id;
-      filter.Begin();
     }
+    const bool settling = id && esp_timer_get_time() < settle_until;
+    if (id && !settling && filter.status != spotlight::LevelStatus::Sampling)
+      filter.Begin();
     uint8_t data[12]{};
     if (devices.imu_ok() &&
         devices.Read(devices.imu_address(), 0x35, data, 12)) {
@@ -943,14 +1002,17 @@ void InstrumentTask(void *) {
       filter.Missing();
       next.pose = {};
     }
-    const bool changed = next.status != filter.status;
-    next.status = filter.status;
+    const auto status = settling ? spotlight::LevelStatus::Sampling : filter.status;
+    const bool changed = next.status != status;
+    next.status = status;
+    if (status == spotlight::LevelStatus::Saved) next.calibrated = true;
     {
       std::lock_guard<std::mutex> guard(instrument_mutex);
       instrument = next;
     }
     if (id && next.status != spotlight::LevelStatus::Sampling) {
       ESP_LOGI(TAG, "Level %s", spotlight::LevelName(next.status));
+      settle_until = 0;
       level_request = 0;
     }
     if (changed)
@@ -959,16 +1021,25 @@ void InstrumentTask(void *) {
   }
 }
 // Pose changes more frequently than Wi-Fi, authentication and lighting.
+void AddPose(cJSON *out, const spotlight::Pose &pose) {
+  cJSON_AddBoolToObject(out, "imu", pose.valid);
+  if (!pose.valid) return;
+  // Use the exact decimal visible on the display, not float conversion noise.
+  char number[16];
+  std::snprintf(number, sizeof(number), "%.1f", double(pose.roll));
+  cJSON_AddRawToObject(out, "roll", number);
+  std::snprintf(number, sizeof(number), "%.1f", double(pose.pitch));
+  cJSON_AddRawToObject(out, "pitch", number);
+}
 void ReportInstrument() {
   if (!OJoyBle::Connected())
     return;
   auto value = ReadInstrument();
   auto *out = cJSON_CreateObject();
-  cJSON_AddBoolToObject(out, "imu", value.pose.valid);
-  if (value.pose.valid) {
-    cJSON_AddNumberToObject(out, "roll", value.pose.roll);
-    cJSON_AddNumberToObject(out, "pitch", value.pose.pitch);
-  }
+  AddPose(out, value.pose);
+  cJSON_AddBoolToObject(out, "cal", value.calibrated);
+  cJSON_AddNumberToObject(out, "seq", value.operation);
+  cJSON_AddBoolToObject(out, "prefs", settings_ok.load());
   cJSON_AddNumberToObject(out, "req", value.request);
   cJSON_AddStringToObject(out, "level", spotlight::LevelName(value.status));
   if (applied_screen >= 5)
@@ -977,7 +1048,7 @@ void ReportInstrument() {
     cJSON_AddNumberToObject(out, "vol", applied_volume);
   BleJson(0x24, out);
 }
-void Report() {
+void ReportLights() {
   spotlight::LightState snapshot;
   {
     std::lock_guard<std::mutex> guard(state_mutex);
@@ -987,9 +1058,11 @@ void Report() {
                        snapshot.brightness, 21, uint8_t(snapshot.mask >> 24),
                        uint8_t(snapshot.mask >> 16),
                        uint8_t(snapshot.mask >> 8), uint8_t(snapshot.mask), 3});
+}
+void Report() {
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.0");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.1");
   if (displayed_dial >= 0)
     cJSON_AddNumberToObject(telemetry, "dial", displayed_dial);
   cJSON_AddBoolToObject(telemetry, "flk", false);
@@ -997,7 +1070,8 @@ void Report() {
   cJSON_AddBoolToObject(telemetry, "test", true);
   cJSON_AddNumberToObject(telemetry, "mode", selected_mode);
   cJSON_AddNumberToObject(telemetry, "instrument", 1);
-  cJSON_AddBoolToObject(telemetry, "voice_online", ws_up && ai_enabled);
+  cJSON_AddBoolToObject(telemetry, "voice_online", ws_up && phase != Offline && ai_enabled);
+  cJSON_AddBoolToObject(telemetry, "ai_enabled", ai_enabled);
   cJSON_AddNumberToObject(telemetry, "auth_version", 1);
   cJSON_AddBoolToObject(telemetry, "activated", activated);
   cJSON_AddBoolToObject(telemetry, "local_authorized", local_authorized);
@@ -1014,12 +1088,7 @@ void Report() {
     cJSON_AddStringToObject(telemetry, "ble_nonce", ble_nonce.c_str());
     cJSON_AddBoolToObject(telemetry, "bound", !owner_id.empty());
   }
-  const auto pose = ReadInstrument().pose;
-  cJSON_AddBoolToObject(telemetry, "imu", pose.valid);
-  if (pose.valid) {
-    cJSON_AddNumberToObject(telemetry, "roll", pose.roll);
-    cJSON_AddNumberToObject(telemetry, "pitch", pose.pitch);
-  }
+  AddPose(telemetry, ReadInstrument().pose);
   uint8_t soc[2]{};
   if (devices.Read(ojoy::kGaugeAddress, 0x2c, soc, 2) && soc[1] == 0 &&
       soc[0] <= 100) {
@@ -1030,7 +1099,20 @@ void Report() {
     cJSON_AddNullToObject(telemetry, "bat");
   }
   BleJson(0x21, telemetry);
+}
+void ReportWifi() {
   auto *wifi = cJSON_CreateObject();
+  if (wifi_up && station) {
+    esp_netif_ip_info_t addr{};
+    wifi_ap_record_t ap{};
+    if (esp_netif_get_ip_info(station, &addr) == ESP_OK &&
+        esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+      char ip[20];
+      std::snprintf(ip, sizeof(ip), IPSTR, IP2STR(&addr.ip));
+      cJSON_AddStringToObject(wifi, "ip", ip);
+      cJSON_AddNumberToObject(wifi, "r", ap.rssi);
+    }
+  }
   cJSON_AddNumberToObject(wifi, "st", wifi_state);
   {
     std::lock_guard<std::mutex> guard(config_mutex);
@@ -1039,17 +1121,38 @@ void Report() {
   BleJson(0x33, wifi);
 }
 void ReportTask(void *) {
-  int elapsed = 0, pose_ticks = 0;
+  int64_t pose_due = 0, full_due = 0, light_due = 0, wifi_due = 0;
+  int64_t earliest_light = 0, earliest_pose = 0;
+  bool was_connected = false;
   while (true) {
-    if (instrument_dirty.exchange(false) || ++pose_ticks >= 4) {
+    const int64_t now = esp_timer_get_time();
+    const bool connected = OJoyBle::Connected();
+    if (connected && !was_connected)
+      pose_due = full_due = light_due = wifi_due = 0;
+    was_connected = connected;
+    if (connected && now >= earliest_light &&
+        (light_dirty.exchange(false) || now >= light_due)) {
+      ReportLights();
+      earliest_light = now + 100000;
+      light_due = now + 2000000;
+    }
+    if (connected && now >= earliest_pose &&
+        (instrument_dirty.exchange(false) || now >= pose_due)) {
       ReportInstrument();
-      pose_ticks = 0;
+      earliest_pose = now + 90000;
+      pose_due = now + 200000;
     }
-    if (report_dirty.exchange(false) || ++elapsed >= 20) {
+    // Continue reading battery even without a phone. Large identity packets
+    // are independent of slider movements and frequent pose reports.
+    if (report_dirty.exchange(false) || now >= full_due) {
       Report();
-      elapsed = 0;
+      full_due = now + (local_authorized ? 4000000 : 1500000);
     }
-    vTaskDelay(pdMS_TO_TICKS(50));
+    if (connected && (wifi_dirty.exchange(false) || now >= wifi_due)) {
+      ReportWifi();
+      wifi_due = now + 5000000;
+    }
+    vTaskDelay(pdMS_TO_TICKS(40));
   }
 }
 void TouchAction(spotlight::UiAction action, int value) {
@@ -1085,15 +1188,15 @@ void TouchAction(spotlight::UiAction action, int value) {
       for (int i = 0; i < 8; ++i)
         if ((lights.mask >> (i * 4)) & 7)
           on |= 1 << i;
-      if (on)
-        lights.Group(on, value);
+      lights.Group(on, value);
       settings_dirty = true;
     } else if (action == A::GroupToggle && value >= 0 && value < 8) {
       lights.Group(1 << value, ((lights.mask >> (value * 4)) & 7)
                                    ? 0
                                    : selected_mode.load());
     }
-    report_dirty = true;
+    light_dirty = true;
+    if (action == A::Mode) report_dirty = true;
   }
 }
 } // namespace
@@ -1137,7 +1240,7 @@ extern "C" void app_main() {
     ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
   ESP_ERROR_CHECK(esp_netif_init());
   ESP_ERROR_CHECK(esp_event_loop_create_default());
-  esp_netif_create_default_wifi_sta();
+  station = esp_netif_create_default_wifi_sta();
   wifi_init_config_t wifi = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&wifi));
   ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
@@ -1161,7 +1264,7 @@ extern "C" void app_main() {
   task(CaptureTask, "capture", 8192, 5);
   task(PlaybackTask, "playback", 4096, 5);
   task(InstrumentTask, "attitude", 6144, 3);
-  task(ReportTask, "telemetry", 6144, 3);
+  task(ReportTask, "telemetry", 8192, 3);
   ESP_ERROR_CHECK(spotlight::InitUiPort(screen, devices, StopRecording)
                       ? ESP_OK
                       : ESP_ERR_NO_MEM);
@@ -1169,7 +1272,7 @@ extern "C" void app_main() {
   ui.Init(TouchAction);
 
   int64_t settings_due = 0, dial_retry = 0;
-  ESP_LOGI(TAG, "OJoy 0.5.0 imu=%d display=%d volume=%d", devices.imu_ok(),
+  ESP_LOGI(TAG, "OJoy 0.5.1 imu=%d display=%d volume=%d", devices.imu_ok(),
            display_light.load(), audio.volume.load());
   ESP_LOGI(TAG, "Touch UI ready for %s; no physical lamp or motor outputs",
            device_id.c_str());
@@ -1189,6 +1292,8 @@ extern "C" void app_main() {
     view.roll = meter.pose.roll;
     view.pitch = meter.pose.pitch;
     view.level_status = meter.status;
+    view.has_reference = meter.calibrated;
+    view.settings_ok = settings_ok;
 
     view.color = selected_mode;
     view.wifi = wifi_up;
@@ -1237,7 +1342,9 @@ extern "C" void app_main() {
     if (settings_dirty.exchange(false))
       settings_due = now + 1000000;
     if (settings_due && now >= settings_due) {
-      SaveUiSettings();
+      const bool ok = SaveUiSettings();
+      if (settings_ok.exchange(ok) != ok)
+        instrument_dirty = true;
       settings_due = 0;
     }
     vTaskDelay(pdMS_TO_TICKS(2));

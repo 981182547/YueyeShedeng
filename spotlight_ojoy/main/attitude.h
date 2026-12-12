@@ -77,6 +77,7 @@ public:
       }
     }
     filtered_ = fresh_ ? filtered_.Scale(.70f).Add(v.Scale(.30f)) : v;
+    if (filtered_.Length() < .05f) filtered_ = v;
     fresh_ = true;
     const auto normal = filtered_.Normal();
     // Orthonormal tangent basis using a stable sign near the south pole.

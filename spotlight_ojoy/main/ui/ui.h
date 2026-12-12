@@ -25,7 +25,7 @@ struct UiState {
   int brightness = 100, volume = 45, backlight = 80, color = 1;
   uint32_t mask = 0;
   uint8_t flash = 0, dim = 0;
-  bool party = false, pose_valid = false;
+  bool party = false, pose_valid = false, has_reference = false, settings_ok = true;
   LevelStatus level_status = LevelStatus::Ready;
   bool wifi = false, ble = false, activated = false, voice = false;
   bool factory_ready = false, bound = false, pairing = false;
@@ -56,6 +56,7 @@ private:
   friend struct DialTemplate;
   void Return(UiPage page, const char *label);
   bool auxiliary_ = false;
+  lv_obj_t *level_reading_ = nullptr, *settings_title_ = nullptr;
   lv_obj_t *modes_label_ = nullptr, *level_hint_ = nullptr;
 
   void Paint();

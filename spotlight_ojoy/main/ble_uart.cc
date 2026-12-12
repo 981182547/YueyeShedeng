@@ -28,6 +28,7 @@ const ble_uuid128_t tx =
 std::atomic<uint16_t> connection{BLE_HS_CONN_HANDLE_NONE};
 std::atomic<bool> subscribed{false};
 std::atomic<bool> encrypted{false};
+std::atomic<uint32_t> link_epoch{0};
 uint16_t tx_handle;
 uint8_t address_type;
 SemaphoreHandle_t send_mutex;
@@ -36,6 +37,8 @@ std::vector<uint8_t> input;
 void Advertise();
 int Gap(struct ble_gap_event *event, void *) {
   if (event->type == BLE_GAP_EVENT_CONNECT) {
+    ++link_epoch;
+    subscribed = false;
     input.clear();
     encrypted = false;
     if (!event->connect.status) {
@@ -46,6 +49,7 @@ int Gap(struct ble_gap_event *event, void *) {
     if (receiver)
       receiver(0xf2, {});
   } else if (event->type == BLE_GAP_EVENT_DISCONNECT) {
+    ++link_epoch;
     connection = BLE_HS_CONN_HANDLE_NONE;
     subscribed = false;
     encrypted = false;
@@ -174,28 +178,40 @@ bool OJoyBle::Connected() {
 void OJoyBle::Send(uint8_t op, const std::vector<uint8_t> &payload) {
   if (!Connected() || payload.size() > 2048 || !send_mutex)
     return;
-  if (xSemaphoreTake(send_mutex, pdMS_TO_TICKS(50)) != pdTRUE)
+  const uint32_t epoch = link_epoch;
+  // A missed periodic sample is harmless. Give binding and scan replies
+  // more time, without letting a backlog of readings delay a user action.
+  if (xSemaphoreTake(send_mutex, pdMS_TO_TICKS(op == 0x24 ? 20 : 350)) != pdTRUE)
     return;
   const uint16_t handle = connection.load();
   std::vector<uint8_t> frame{0xa5, op,
                              static_cast<uint8_t>(payload.size() >> 8),
                              static_cast<uint8_t>(payload.size())};
   frame.insert(frame.end(), payload.begin(), payload.end());
-  const size_t chunk = std::max(20, static_cast<int>(ble_att_mtu(handle)) - 3);
-  for (size_t i = 0; i < frame.size(); i += chunk) {
+  const size_t chunk =
+      std::clamp(static_cast<int>(ble_att_mtu(handle)) - 3, 20, 244);
+  const auto current = [&]() {
+    return Connected() && epoch == link_epoch && handle == connection;
+  };
+  for (size_t i = 0; i < frame.size() && current(); i += chunk) {
     const size_t count = std::min(chunk, frame.size() - i);
     bool sent = false;
-    for (int attempt = 0; attempt < 4 && Connected(); ++attempt) {
+    // Pace chunks on short ATT links. A busy host can take several BLE
+    // connection intervals to free a buffer. NimBLE consumes each mbuf.
+    if (i != 0) vTaskDelay(pdMS_TO_TICKS(chunk < 80 ? 12 : 4));
+    for (int attempt = 0; attempt < 10 && current(); ++attempt) {
       auto *buffer = ble_hs_mbuf_from_flat(frame.data() + i, count);
       if (buffer && ble_gatts_notify_custom(handle, tx_handle, buffer) == 0) {
         sent = true;
         break;
       }
-      vTaskDelay(pdMS_TO_TICKS(10));
+      vTaskDelay(pdMS_TO_TICKS(std::min(60, 10 * (attempt + 1))));
     }
     if (!sent) {
-      // A truncated logical frame must not corrupt the next report.
-      ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+      // If no fragment went out, the stream is intact. Only an incomplete
+      // length-prefixed frame requires a fresh connection.
+      if (i && current())
+        ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
       break;
     }
   }
