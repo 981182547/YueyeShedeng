@@ -254,6 +254,14 @@ class S {
   String get bleConnected => zh ? '蓝牙已连接' : 'Bluetooth connected';
   String get bleTimeout => zh ? '连接超时，请重试' : 'Connection timed out';
   String bleConnectFailed(Object e) => zh ? '连接失败: $e' : 'Connect failed: $e';
+  String get bleLinkStage => zh ? '连接设备' : 'Connect';
+  String get bleServiceStage => zh ? '读取蓝牙服务' : 'Discover services';
+  String get bleNotifyStage => zh ? '订阅设备状态' : 'Subscribe';
+  String get bleReconnect => zh ? '重新连接' : 'Reconnect';
+  String bleStageFailed(String stage, int? code) {
+    final detail = code == null || code == 0 ? '' : ' ($code)';
+    return zh ? '$stage失败$detail，请靠近圆屏重试' : '$stage failed$detail. Move closer and retry.';
+  }
   String get bleLost => zh ? '设备已断开' : 'Device disconnected';
   String bleRetryIn(int sec) => zh ? '$sec 秒后自动重连…' : 'Reconnecting in ${sec}s…';
   String bleRetryFailed(Object e) => zh ? '重连失败: $e' : 'Reconnect failed: $e';

@@ -36,6 +36,12 @@ class BleManager {
   String? _lastDeviceId;
   bool _manualDisconnect = false;
   int _retry = 0;
+  int _handshakeFailures = 0;
+  bool _remembered = false;
+  int _scanEpoch = 0;
+  bool _scanning = false;
+  bool _resumeAfterScan = false;
+  Future<void> _closing = Future.value();
   Timer? _retryTimer;
 
   final List<ScanResult> scanResults = [];
@@ -72,8 +78,7 @@ class BleManager {
   void _requestStatus() {
     if (!waitingForStatus || !isConnected) return;
     if (++_queries > 4) {
-      _log(_s.syncTimeout);
-      unawaited(_failedConnection(_connectionGeneration, retry: true));
+      unawaited(_failedConnection(_connectionGeneration, _s.syncTimeout));
       return;
     }
     unawaited(send(Protocol.query()));
@@ -88,7 +93,8 @@ class BleManager {
   String? get deviceLabel {
     final d = _device;
     if (d == null) return null;
-    return d.platformName.isEmpty ? d.remoteId.str : d.platformName;
+    if (d.platformName.isNotEmpty) return d.platformName;
+    return d.advName.isNotEmpty ? d.advName : null;
   }
 
   String? get deviceId => _device?.remoteId.str;
@@ -181,50 +187,69 @@ class BleManager {
   Future<void> startScan({
     Duration timeout = const Duration(seconds: 8),
   }) async {
-    if (!await _ensureReady()) return;
-
-    scanResults.clear();
-    onScanUpdate?.call();
-    final wasConnected = _state == Conn.connected;
-    if (!wasConnected) _setState(Conn.scanning);
-    _log(_s.bleScanning);
-
-    await _scanSub?.cancel();
-    _scanSub = FlutterBluePlus.scanResults.listen((results) {
-      for (final r in results) {
-        final i = scanResults.indexWhere(
-          (e) => e.device.remoteId == r.device.remoteId,
-        );
-        if (i >= 0) {
-          scanResults[i] = r;
-        } else {
-          scanResults.add(r);
-        }
-      }
-      if (results.isNotEmpty) onScanUpdate?.call();
-    }, onError: (e) => _log(_s.bleScanError(e)));
-
+    if (_disposed || _scanning) return;
+    final scan = ++_scanEpoch;
+    _scanning = true;
+    _resumeAfterScan = _retryTimer?.isActive == true;
+    _retryTimer?.cancel();
     try {
-      await FlutterBluePlus.startScan(timeout: timeout);
-    } catch (e) {
-      _log(_s.bleScanFailed(e));
-    }
-
-    if (_state == Conn.scanning) {
-      _log(
-        scanResults.isEmpty
-            ? _s.bleNoneFound
-            : _s.bleFoundN(scanResults.length),
+      if (!await _ensureReady() || scan != _scanEpoch) return;
+      scanResults.clear();
+      onScanUpdate?.call();
+      if (_state == Conn.disconnected) _setState(Conn.scanning);
+      if (_state == Conn.scanning) _log(_s.bleScanning);
+      _scanSub = FlutterBluePlus.onScanResults.listen(
+        (results) {
+          if (scan != _scanEpoch) return;
+          for (final r in results) {
+            final i = scanResults.indexWhere(
+              (e) => e.device.remoteId == r.device.remoteId,
+            );
+            if (i >= 0) {
+              scanResults[i] = r;
+            } else {
+              scanResults.add(r);
+            }
+          }
+          if (results.isNotEmpty) onScanUpdate?.call();
+        },
+        onError: (Object e) {
+          if (scan == _scanEpoch) _log(_s.bleScanError(e));
+        },
       );
-      _setState(Conn.disconnected);
+      await FlutterBluePlus.startScan(timeout: timeout);
+      if (scan != _scanEpoch) return;
+      await FlutterBluePlus.isScanning.firstWhere((active) => !active);
+      if (scan == _scanEpoch && _state == Conn.scanning) {
+        _log(
+          scanResults.isEmpty
+              ? _s.bleNoneFound
+              : _s.bleFoundN(scanResults.length),
+        );
+      }
+    } catch (e) {
+      if (scan == _scanEpoch) _log(_s.bleScanFailed(e));
+    } finally {
+      if (scan == _scanEpoch) _finishScan();
     }
   }
 
+  void _finishScan() {
+    ++_scanEpoch;
+    _scanning = false;
+    _scanSub?.cancel();
+    _scanSub = null;
+    if (!_disposed && _state == Conn.scanning) _setState(Conn.disconnected);
+    if (_resumeAfterScan && _state == Conn.disconnected) _scheduleReconnect();
+    _resumeAfterScan = false;
+  }
+
   Future<void> stopScan() async {
+    if (!_scanning) return;
+    _finishScan();
     try {
       await FlutterBluePlus.stopScan();
     } catch (_) {}
-    if (_state == Conn.scanning) _setState(Conn.disconnected);
   }
 
   static bool isSupportedDevice(ScanResult r) {
@@ -238,138 +263,157 @@ class BleManager {
     );
   }
 
-  Future<void> _failedConnection(int generation, {required bool retry}) async {
+  // A late disconnect from the previous attempt must finish before a new
+  // connection can use the same native peripheral.
+  Future<void> _close(BluetoothDevice? device) {
+    if (device == null) return _closing;
+    return _closing = _closing.then((_) async {
+      try {
+        await device.disconnect(queue: false, timeout: 5);
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _failedConnection(
+    int generation,
+    String reason, {
+    bool retry = true,
+  }) async {
     if (generation != _connectionGeneration || _disposed) return;
     final old = _device;
     _cleanup();
-    final afterCleanup = _connectionGeneration;
-    try {
-      await old?.disconnect().timeout(const Duration(seconds: 3));
-    } catch (_) {}
-    if (afterCleanup != _connectionGeneration || _disposed) return;
+    final closingGeneration = _connectionGeneration;
+    await _close(old);
+    if (closingGeneration != _connectionGeneration || _disposed) return;
     _setState(Conn.disconnected);
-    if (retry && !_manualDisconnect) _scheduleReconnect();
+    if (retry && ++_handshakeFailures <= 2) {
+      _scheduleReconnect(reason);
+    } else {
+      _log(reason);
+    }
   }
 
   Future<void> connectTo(
     BluetoothDevice device, {
     bool automatic = false,
   }) async {
-    await stopScan();
-    if (automatic && (_state != Conn.disconnected || _manualDisconnect)) return;
-    if (_state == Conn.connected || _state == Conn.connecting) {
-      await disconnect(silent: true);
+    if (_disposed ||
+        (automatic &&
+            (_scanning || _state != Conn.disconnected || _manualDisconnect))) {
+      return;
+    }
+    if (_device?.remoteId == device.remoteId &&
+        (_state == Conn.connecting || isConnected)) {
+      await stopScan();
+      return;
     }
 
-    if (_disposed || (automatic && _manualDisconnect)) return;
+    // Claim this attempt before the first await, including when a scan or
+    // saved-device reconnect is still waiting on the OS.
     _manualDisconnect = false;
     _retryTimer?.cancel();
-    _setState(Conn.connecting);
+    _resumeAfterScan = false;
+    if (!automatic) {
+      _retry = _handshakeFailures = 0;
+    }
+    final old = _device;
+    _cleanup();
+    final generation = _connectionGeneration;
     _device = device;
-    final generation = ++_connectionGeneration;
-    final name = device.platformName.isEmpty
-        ? _s.unknownDevice
-        : device.platformName;
-    _log(_s.bleConnectingTo(name));
+    _lastDeviceId = device.remoteId.str;
+    _setState(Conn.connecting);
+    _log(_s.bleConnectingTo(deviceLabel ?? _s.unknownDevice));
+    final closing = _close(old);
+    await stopScan();
+    await closing;
+    if (generation != _connectionGeneration) return;
 
+    bool linkLost = false;
+    bool current() {
+      if (generation != _connectionGeneration) return false;
+      if (linkLost || !device.isConnected) throw StateError('BLE link lost');
+      return true;
+    }
+
+    var stage = _s.bleLinkStage;
     try {
-      await device.connect(timeout: const Duration(seconds: 15));
-      if (generation != _connectionGeneration) return;
-      try {
-        _mtu = await device.requestMtu(247).timeout(const Duration(seconds: 5));
-      } catch (_) {
-        _mtu = 23;
-        _log(_s.bleMtuSkipped);
+      await device.connect(timeout: const Duration(seconds: 15), mtu: null);
+      if (!current()) return;
+      _connSub = device.connectionState.listen((s) {
+        if (generation != _connectionGeneration ||
+            s != BluetoothConnectionState.disconnected) {
+          return;
+        }
+        linkLost = true;
+        if (_state == Conn.connected) {
+          final pending = !_remembered;
+          _cleanup();
+          _setState(Conn.disconnected);
+          if (pending && ++_handshakeFailures > 2) {
+            _log(_s.syncTimeout);
+          } else {
+            _scheduleReconnect(_s.bleLost);
+          }
+        }
+      });
+      stage = _s.bleServiceStage;
+      if (_needsRuntimePermissions) {
+        try {
+          _mtu = await device.requestMtu(247, timeout: 5);
+        } catch (_) {
+          if (!current()) return;
+          _mtu = device.mtuNow;
+        }
       }
-
-      final services = await device.discoverServices().timeout(
-        const Duration(seconds: 15),
-      );
-
-      if (generation != _connectionGeneration) return;
+      if (!current()) return;
+      final services = await device.discoverServices(timeout: 15);
+      if (!current()) return;
+      if (!_needsRuntimePermissions) _mtu = device.mtuNow;
       BluetoothCharacteristic? rx;
+      BluetoothCharacteristic? tx;
       for (final svc in services) {
+        if (svc.uuid != Guid(Protocol.serviceUuid)) continue;
         for (final c in svc.characteristics) {
           if (c.uuid == Guid(Protocol.rxUuid)) rx = c;
+          if (c.uuid == Guid(Protocol.txUuid)) tx = c;
         }
       }
       if (rx == null ||
           (!rx.properties.write && !rx.properties.writeWithoutResponse)) {
-        await _failedConnection(generation, retry: automatic);
-        _log(_s.bleNoWritable);
+        await _failedConnection(generation, _s.bleNoWritable, retry: false);
+        return;
+      }
+      if (tx == null || (!tx.properties.notify && !tx.properties.indicate)) {
+        await _failedConnection(generation, _s.bleNoNotify, retry: false);
         return;
       }
       _rx = rx;
-
-      await _subscribeNotify(services, generation);
-      if (generation != _connectionGeneration) return;
-      if (!notifyReady) {
-        await _failedConnection(generation, retry: automatic);
-        return;
-      }
-
-      await _connSub?.cancel();
-      if (generation != _connectionGeneration) return;
-      _connSub = device.connectionState.listen((s) {
-        if (generation == _connectionGeneration &&
-            s == BluetoothConnectionState.disconnected &&
-            _state == Conn.connected) {
-          _log(_s.bleLost);
-          _cleanup();
-          _setState(Conn.disconnected);
-          if (!_manualDisconnect) _scheduleReconnect();
+      stage = _s.bleNotifyStage;
+      _notifySub = tx.onValueReceived.listen((data) {
+        if (generation == _connectionGeneration && isConnected) {
+          _onDeviceData(data);
         }
       });
-
-      _lastDeviceId = device.remoteId.str;
-      _manualDisconnect = false;
+      await tx.setNotifyValue(true);
+      if (!current()) return;
+      notifyReady = true;
       _watchdog = Timer.periodic(
         const Duration(seconds: 2),
         (_) => _watchStatus(),
       );
-      onRemember?.call(_lastDeviceId!, name);
-
       waitingForStatus = true;
       _queries = 0;
       _setState(Conn.connected);
       _log(_s.syncPairing);
       _requestStatus();
-    } on TimeoutException {
-      if (generation != _connectionGeneration) return;
-      await _failedConnection(generation, retry: automatic);
-      _log(_s.bleTimeout);
     } catch (e) {
       if (generation != _connectionGeneration) return;
-      await _failedConnection(generation, retry: automatic);
-      _log(_s.bleConnectFailed(e));
-    }
-  }
-
-  Future<void> _subscribeNotify(
-    List<BluetoothService> services,
-    int generation,
-  ) async {
-    notifyReady = false;
-    BluetoothCharacteristic? tx;
-    for (final svc in services) {
-      for (final c in svc.characteristics) {
-        if (c.uuid == Guid(Protocol.txUuid)) tx = c;
-      }
-    }
-    if (tx == null) {
-      _log(_s.bleNoNotify);
-      return;
-    }
-    try {
-      await _notifySub?.cancel();
-      if (generation != _connectionGeneration) return;
-      _notifySub = tx.onValueReceived.listen((data) {
-        if (generation == _connectionGeneration) _onDeviceData(data);
-      });
-      await tx.setNotifyValue(true);
-      if (generation == _connectionGeneration) notifyReady = true;
-    } catch (e) {
-      _log(_s.bleNotifyFailed(e));
+      debugPrint('BLE $stage: $e');
+      final code = device.disconnectReason?.code;
+      await _failedConnection(
+        generation,
+        e is TimeoutException ? _s.bleTimeout : _s.bleStageFailed(stage, code),
+      );
     }
   }
 
@@ -411,7 +455,14 @@ class BleManager {
           op == Protocol.opMotorStatus &&
           MotorStatusPacket.parse(payload) != null;
       if (waitingForStatus && ((_gotTelemetry && _gotLights) || motor)) {
-        _retry = 0;
+        _retry = _handshakeFailures = 0;
+        if (!_remembered) {
+          _remembered = true;
+          onRemember?.call(
+            _lastDeviceId!,
+            deviceLabel ?? (motor ? 'Aurora-Camp' : 'Aurora-Knob'),
+          );
+        }
         _queryTimer?.cancel();
         waitingForStatus = false;
         _log(_s.bleConnected);
@@ -420,11 +471,16 @@ class BleManager {
     }
   }
 
-  void _scheduleReconnect() {
+  void _scheduleReconnect([String? reason]) {
+    if (reason != null) _log(reason);
     if (_disposed ||
         _manualDisconnect ||
         !autoReconnect ||
         _lastDeviceId == null) {
+      return;
+    }
+    if (_scanning) {
+      _resumeAfterScan = true;
       return;
     }
     _retryTimer?.cancel();
@@ -432,7 +488,8 @@ class BleManager {
     final delay =
         backoff[_retry < backoff.length ? _retry : backoff.length - 1];
     _retry++;
-    _log(_s.bleRetryIn(delay));
+    final retry = _s.bleRetryIn(delay);
+    _log(reason == null ? retry : '$reason · $retry');
     _retryTimer = Timer(Duration(seconds: delay), () {
       if (_state == Conn.disconnected) reconnectLast();
     });
@@ -440,12 +497,20 @@ class BleManager {
 
   Future<void> reconnectLast() async {
     final id = _lastDeviceId;
-    if (_disposed || id == null || _state != Conn.disconnected) return;
+    if (_disposed ||
+        id == null ||
+        _state != Conn.disconnected ||
+        _manualDisconnect ||
+        _scanning) {
+      return;
+    }
     final generation = _connectionGeneration;
+    final scan = _scanEpoch;
     try {
       final ready = await _ensureReady();
       if (_disposed ||
           generation != _connectionGeneration ||
+          scan != _scanEpoch ||
           _manualDisconnect ||
           _state != Conn.disconnected) {
         return;
@@ -456,13 +521,23 @@ class BleManager {
       }
       await connectTo(BluetoothDevice.fromId(id), automatic: true);
     } catch (e) {
+      if (generation != _connectionGeneration || scan != _scanEpoch) return;
       _log(_s.bleRetryFailed(e));
       _scheduleReconnect();
     }
   }
 
   Future<void> tryAutoConnect(String? savedId) async {
-    if (savedId == null || savedId.isEmpty) return;
+    if (savedId == null ||
+        savedId.isEmpty ||
+        _state != Conn.disconnected ||
+        _scanning ||
+        _disposed) {
+      return;
+    }
+    _manualDisconnect = false;
+    _retryTimer?.cancel();
+    _retry = _handshakeFailures = 0;
     _lastDeviceId = savedId;
     _log(_s.bleAutoConnecting);
     await reconnectLast();
@@ -477,7 +552,7 @@ class BleManager {
     final generation = _connectionGeneration;
     final write = _writeChain.then((_) => _write(msg, generation));
     _writeChain = write.catchError((e) {
-      _log(_s.bleSendFailed(e));
+      if (generation == _connectionGeneration) _log(_s.bleSendFailed(e));
     });
     return reportErrors ? write : _writeChain;
   }
@@ -502,17 +577,16 @@ class BleManager {
 
   Future<void> disconnect({bool silent = false}) async {
     _manualDisconnect = true;
-    _connectionGeneration++;
     _retryTimer?.cancel();
     _retryTimer = null;
-    try {
-      await FlutterBluePlus.stopScan();
-    } catch (_) {}
-    try {
-      await _device?.disconnect();
-    } catch (_) {}
+    _resumeAfterScan = false;
+    final closing = _close(_device);
     _cleanup();
+    final generation = _connectionGeneration;
     _setState(Conn.disconnected);
+    await stopScan();
+    await closing;
+    if (generation != _connectionGeneration) return;
     if (!silent) _log(_s.bleLost);
   }
 
@@ -523,8 +597,8 @@ class BleManager {
     _gotTelemetry = _gotLights = false;
     _queryTimer?.cancel();
     waitingForStatus = false;
-    _scanSub?.cancel();
-    _scanSub = null;
+    _writeChain = Future.value();
+    _remembered = false;
     _connSub?.cancel();
     _connSub = null;
     _notifySub?.cancel();
@@ -538,6 +612,8 @@ class BleManager {
 
   void dispose() {
     _disposed = true;
+    _resumeAfterScan = false;
+    unawaited(stopScan());
     _retryTimer?.cancel();
     _cleanup();
   }

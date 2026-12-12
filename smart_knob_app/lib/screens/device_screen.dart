@@ -34,6 +34,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
         ? AppColors.offline
         : AppColors.amber;
     final connLabel = st.linkLabel;
+    final connecting = st.conn == ConnState.connecting;
+    final canRetry = st.savedDeviceId != null && !st.isConnected && !connecting;
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
       children: [
@@ -130,10 +132,12 @@ class _DeviceScreenState extends State<DeviceScreen> {
                   ),
                   const SizedBox(width: 8),
                   OutlinedButton(
-                    onPressed: st.isConnected
+                    onPressed: st.isConnected || connecting || canRetry
                         ? () {
                             HapticFeedback.selectionClick();
-                            if (st.demoMode) {
+                            if (canRetry) {
+                              st.ble?.tryAutoConnect(st.savedDeviceId);
+                            } else if (st.demoMode) {
                               st.setDemoMode(false);
                             } else {
                               st.ble?.disconnect();
@@ -152,7 +156,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       ),
                     ),
                     child: Text(
-                      s.disconnect,
+                      connecting
+                          ? s.cancel
+                          : canRetry
+                          ? s.bleReconnect
+                          : s.disconnect,
                       style: const TextStyle(fontSize: 12.5),
                     ),
                   ),
@@ -374,12 +382,14 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 title: s.wifiCardTitle,
                 subtitle: s.wifiCardSub,
                 trailing: _Pill(
-                  text: _wifiStateLabel(s, wifi.state),
-                  color: _wifiStateColor(wifi.state),
+                  text: st.isConnected ? _wifiStateLabel(s, wifi.state) : '--',
+                  color: st.isConnected
+                      ? _wifiStateColor(wifi.state)
+                      : AppColors.textLo,
                 ),
               ),
               const SizedBox(height: 10),
-              if (wifi.ssid.isNotEmpty) ...[
+              if (st.isConnected && wifi.ssid.isNotEmpty) ...[
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(
