@@ -38,7 +38,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="SPOTLIGHT 2.0 Cloud API",
     description="车载智能语音旋钮 2.0（射灯 + 露营机构选配）FastAPI 后端：多轮记忆 AI 对话、套餐卡密与 OTA 管理",
-    version="2.3.2",
+    version="2.3.3",
     lifespan=lifespan,
 )
 
@@ -104,4 +104,6 @@ def health() -> dict[str, object]:
         "activation_version": 1,
         "hardware_audio_ready": audio_decoder_available(),
         "asr_model": settings.asr_model,
+        "hardware_llm_model": settings.voice_model if settings.llm_enabled else None,
+        "hardware_stream_enabled": settings.hardware_stream and settings.beijing_workspace,
     }

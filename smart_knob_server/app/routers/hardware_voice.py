@@ -8,7 +8,8 @@ import re
 import secrets
 import time
 import unicodedata
-from contextlib import asynccontextmanager, suppress
+from collections import OrderedDict
+from contextlib import aclosing, asynccontextmanager, suppress
 
 import httpx
 
@@ -17,7 +18,8 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from ..config import settings
 from ..database import ensure_device, get_conn
 from ..schemas import VoiceChatRequest
-from ..services.hardware_audio import AsrError, download_reply, recognize, rms, require_audio_decoder
+from ..services import live_speech
+from ..services.hardware_audio import AsrError, audio_decoder_available, download_reply, recognize, rms, require_audio_decoder
 from ..services.ai_agent import is_fast_light_command
 from ..services.tts import synthesize
 from ..services.identity import principal
@@ -29,6 +31,8 @@ _online: dict[str, 'Session'] = {}
 RPC_TIMEOUT_SEC = 8
 GOODBYE = "拜拜，有事再叫我。"
 _farewells: dict[str, list[bytes]] = {}
+# Only short deterministic light confirmations and prompts. No chat audio.
+_prompts: OrderedDict[tuple, tuple[bytes, ...]] = OrderedDict()
 
 
 def is_exit_phrase(text: str) -> bool:
@@ -67,12 +71,21 @@ class Session:
         self.quiet_bytes = 0
         self.turn_id = 0
         self.stage = "prepare"
+        self.live = None
+        self.times = {}
+        self.recorded_ms = 0
+        self.path = "http"
+        self.route = "-"
+        self.output = "http"
 
     @asynccontextmanager
     async def phase(self, stage: str, message: str):
         self.stage = stage
         started = time.monotonic()
-        await self.send({"type": "processing", "stage": stage, "message": message})
+        # Fast steps should not queue a chain of BLE status updates ahead of
+        # get_state/apply and tts.start. Firmware already shows recognition.
+        if stage in {"asr", "llm", "tts"}:
+            await self.send({"type": "processing", "stage": stage, "message": message})
         outcome = "ok"
         try:
             yield
@@ -80,6 +93,7 @@ class Session:
             outcome = "failed"
             raise
         finally:
+            self.times[stage] = int((time.monotonic() - started) * 1000)
             logger.info("Hardware voice stage: session=%s turn=%d stage=%s outcome=%s elapsed_ms=%d",
                 self.session_id[:8], self.turn_id, stage, outcome, (time.monotonic() - started) * 1000)
 
@@ -121,7 +135,8 @@ class Session:
                     "asr": "语音识别暂时不可用，请稍后重试",
                     "llm": "智能对话暂时不可用，请稍后重试",
                     "tts": "文字回复已完成，语音合成暂时不可用",
-                    "audio": "文字回复已完成，语音下载或解码失败，请检查服务器网络及音频组件"}
+                    "audio": "文字回复已完成，语音下载或解码失败，请检查服务器网络及音频组件",
+                    "playback": "语音播放中断，可在手机上查看文字回复"}
         return self.stage + "_failed", messages.get(self.stage, "语音处理失败，请稍后重试")
 
     async def farewell(self, turn: int):
@@ -130,38 +145,133 @@ class Session:
         try:
             with get_conn() as conn:
                 tone = ensure_device(conn, self.device_id)["tone_id"]
-            packets = _farewells.get(tone)
-            if not packets:
-                async with asyncio.timeout(5):
-                    english = tone == "en_female_dora"
-                    speech = await synthesize("Bye! I'm here if you need me." if english else GOODBYE,
-                                              tone, "en" if english else "zh")
-                    packets = await download_reply(speech.audio_url)
-                if packets and sum(map(len, packets)) <= 128000:
-                    _farewells[tone] = packets
-            await self.send({"type": "goodbye", "turn": turn, "state": "start"})
-            # Give the display's control task time to accept the new playback
-            # generation before sending untagged binary frames.
-            await asyncio.sleep(0.08)
-            for packet in packets:
-                async with self.send_lock:
-                    await self.ws.send_bytes(packet)
-                await asyncio.sleep(len(packet) / 32000)
+            english = tone == "en_female_dora"
+            text = "Bye! I'm here if you need me." if english else GOODBYE
+            # Even an idle timeout before the first listen can use live TTS.
+            source = self.voice_packets(text, tone, False, farewell=True)
+            cached = _farewells.get(tone)
+            saved = []
+            async with asyncio.timeout(8), aclosing(source):
+                packet = cached[0] if cached else await anext(source)
+                await self.send({"type": "goodbye", "turn": turn, "state": "start"})
+                await asyncio.sleep(0.08)
+                index = 0
+                while packet is not None:
+                    async with self.send_lock:
+                        await self.ws.send_bytes(packet)
+                    if not cached:
+                        saved.append(packet)
+                    await asyncio.sleep(len(packet) / 32000)
+                    index += 1
+                    if cached:
+                        packet = cached[index] if index < len(cached) else None
+                    else:
+                        packet = await anext(source, None)
+            if saved and sum(map(len, saved)) <= 128000:
+                _farewells[tone] = saved
             await self.send({"type": "goodbye", "turn": turn, "state": "stop"})
         except Exception as error:
             logger.warning("Goodbye skipped: %s", type(error).__name__)
             with suppress(Exception):
                 await self.send({"type": "goodbye", "turn": turn, "state": "stop"})
 
+    async def voice_packets(self, text, tone, cacheable, *, farewell=False):
+        key = (settings.tts_model, tone, text)
+        if cacheable and key in _prompts:
+            _prompts.move_to_end(key)
+            self.output = "cache"
+            for packet in _prompts[key]:
+                yield packet
+            return
+        url = live_speech.endpoint("tts") if self.continuous or farewell else ""
+        if url:
+            sent = False
+            saved = bytearray()
+            tail = bytearray()
+            try:
+                async with aclosing(live_speech.speech(url, text, tone)) as audio:
+                    # A cold/blocked upstream must not add several serial
+                    # connection timeouts before trying the original HTTP path.
+                    async with asyncio.timeout(min(2.5, settings.tts_timeout_sec)):
+                        chunk = await anext(audio)
+                    while chunk is not None:
+                        if cacheable and len(saved) + len(chunk) <= 128000:
+                            saved.extend(chunk)
+                        else:
+                            cacheable = False
+                        tail.extend(chunk)
+                        complete = len(tail) // 640 * 640
+                        for offset in range(0, complete, 640):
+                            sent = True
+                            self.output = "stream"
+                            yield bytes(tail[offset:offset+640])
+                        del tail[:complete]
+                        chunk = await anext(audio, None)
+                if tail:
+                    self.output = "stream"
+                    yield bytes(tail)
+                if cacheable and saved:
+                    _prompts[key] = tuple(bytes(saved[i:i+640]) for i in range(0, len(saved), 640))
+                    while len(_prompts) > 64:
+                        _prompts.popitem(last=False)
+                return
+            except Exception as error:
+                live_speech.failure("tts", error, fallback=not sent)
+                if sent:
+                    raise
+        language = "en" if farewell and tone == "en_female_dora" else "zh"
+        speech = await synthesize(text, tone, language)
+        self.stage = "audio"
+        packets = await download_reply(speech.audio_url)
+        for packet in packets:
+            yield packet
+
+    async def play(self, result, tone, started):
+        cacheable = getattr(result, "mode", "") in ("local_fast", "local_status") and len(result.reply) <= 48
+        async with aclosing(self.voice_packets(result.reply[:500], tone, cacheable)) as packets:
+            async with self.phase("tts", "正在生成语音回复"):
+                packet = await anext(packets)
+            self.stage = "playback"
+            await self.send({"type": "processing", "stage": "playback", "message": "正在播放语音回复"})
+            await self.send({"type": "tts", "state": "start"})
+            # The dial handles JSON on the control task, binary on the socket
+            # task. Let it enter Speaking before sending the first frame.
+            await asyncio.sleep(0.045)
+            due = time.monotonic()
+            first = True
+            while packet is not None:
+                async with self.send_lock:
+                    await self.ws.send_bytes(packet)
+                if first:
+                    first = False
+                    logger.info("Hardware voice first PCM: session=%s turn=%d first_pcm_ms=%d "
+                                "record_ms=%d asr=%s asr_ms=%d state_ms=%d route=%s reply_ms=%d "
+                                "apply_ms=%d tts=%s tts_ms=%d",
+                                self.session_id[:8], self.turn_id, (time.monotonic() - started) * 1000,
+                                self.recorded_ms, self.path, self.times.get("asr", 0), self.times.get("device_state", 0),
+                                self.route, self.times.get("local_command", self.times.get("llm", 0)),
+                                self.times.get("device_apply", 0), self.output, self.times.get("tts", 0))
+                due = max(due, time.monotonic() - 0.06) + len(packet) / 32000
+                await asyncio.sleep(max(0, due - time.monotonic()))
+                packet = await anext(packets, None)
+        await self.send({"type": "tts", "state": "stop"})
+
     async def turn(self, pcm: bytes):
         started = time.monotonic()
+        self.times.clear()
+        self.path = self.output = "http"
+        self.recorded_ms = len(pcm) // 32
         try:
             await self.send({"type": "recording_stop"})
             # Check before ASR/LLM calls, quota consumption or changing any lights.
             async with self.phase("prepare", "正在准备语音识别"):
                 require_audio_decoder()
             async with self.phase("asr", "正在识别，请稍候"):
-                text = await recognize(pcm)
+                text = await self.live.finish() if self.live else None
+                if text is None:
+                    text = await recognize(pcm)
+                else:
+                    self.path = "stream"
             if not text:
                 if self.continuous:
                     await self.send({"type":"no_speech"})
@@ -181,6 +291,7 @@ class Session:
             async with self.phase("local_command" if fast else "llm", "正在处理控灯指令" if fast else "正在回复，请稍候"):
                 result = await voice_chat(VoiceChatRequest(device_id=self.device_id, text=text,
                     context={**snapshot, "has_camp_module": False}))
+            self.route = getattr(result, "mode", "unknown")
             if result.actions:
                 # Wait for actual device acknowledgement before claiming the action completed.
                 async with self.phase("device_apply", "正在等待设备确认"):
@@ -190,20 +301,7 @@ class Session:
             with get_conn() as conn:
                 device = ensure_device(conn, self.device_id)
                 tone = device["tone_id"]
-            async with self.phase("tts", "正在生成语音回复"):
-                speech = await synthesize(result.reply[:500], tone, "zh")
-            async with self.phase("audio", "正在加载语音回复"):
-                packets = await download_reply(speech.audio_url)
-            async with self.phase("playback", "正在播放语音回复"):
-                await self.send({"type": "tts", "state": "start"})
-                for index, packet in enumerate(packets):
-                    async with self.send_lock:
-                        await self.ws.send_bytes(packet)
-                    if index == 0:
-                        logger.info("Hardware voice first PCM: session=%s turn=%d first_pcm_ms=%d",
-                            self.session_id[:8], self.turn_id, (time.monotonic() - started) * 1000)
-                    await asyncio.sleep(len(packet) / 32000)
-                await self.send({"type": "tts", "state": "stop"})
+            await self.play(result, tone, started)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -221,12 +319,18 @@ class Session:
             with suppress(asyncio.CancelledError):
                 await self.job
         self.job = None
+        if self.live:
+            await self.live.cancel()
+            self.live = None
 
     async def finish_recording(self):
         self.listening = False
         logger.info("Hardware recording: session=%s turn=%d pcm_bytes=%d duration_ms=%d rms=%d speech=%s",
             self.session_id[:8], self.turn_id, len(self.pcm), len(self.pcm) * 1000 // 32000,
             rms(bytes(self.pcm)), self.speech)
+        if self.live and (len(self.pcm) < 3200 or not self.speech):
+            await self.live.cancel()
+            self.live = None
         if len(self.pcm) >= 3200 and self.speech:
             self.job = asyncio.create_task(self.turn(bytes(self.pcm[:16000 * 2 * 15])))
         elif self.continuous:
@@ -246,6 +350,13 @@ class Session:
             self.pcm.extend(pcm)
             active = rms(pcm) >= settings.voice_vad_rms
             self.speech = self.speech or active
+            if self.live:
+                self.live.feed(pcm)
+            elif self.continuous and self.speech and len(self.pcm) >= 3200:
+                url = live_speech.endpoint("asr")
+                if url and len(self.pcm) <= 480000 and audio_decoder_available():
+                    self.live = live_speech.LiveRecognition(url)
+                    self.live.feed(bytes(self.pcm))
             self.quiet_bytes = 0 if active else self.quiet_bytes + len(pcm)
             if len(self.pcm) >= 16000 * 2 * 15 or (not self.manual and self.speech and self.quiet_bytes >= 16000 * 2):
                 await self.finish_recording()

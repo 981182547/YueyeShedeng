@@ -153,7 +153,8 @@ class TurnTests(unittest.IsolatedAsyncioTestCase):
             chat.assert_not_awaited()
 
     async def test_goodbye_uses_selected_tone_once_without_new_turn(self):
-        with patch.dict(hw._farewells, {}, clear=True), patch.object(hw, "clear_dialog") as clear, \
+        with patch.object(hw.live_speech, "endpoint", return_value=""), \
+             patch.dict(hw._farewells, {}, clear=True), patch.object(hw, "clear_dialog") as clear, \
              patch.object(hw, "get_conn"), patch.object(hw, "ensure_device", return_value={"tone_id":"zh_female_radio"}), \
              patch.object(hw, "synthesize", new=AsyncMock(return_value=SimpleNamespace(audio_url="fake"))) as tts, \
              patch.object(hw, "download_reply", new=AsyncMock(return_value=[bytes(640)])):

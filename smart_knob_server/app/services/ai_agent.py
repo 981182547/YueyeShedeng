@@ -230,7 +230,7 @@ async def _call_llm(
     url = settings.llm_base_url.rstrip("/") + "/chat/completions"
     messages = [{"role": "system", "content": system_prompt}, *history, {"role": "user", "content": user_text}]
     payload = {
-        "model": settings.llm_model,
+        "model": settings.voice_model if hardware else settings.llm_model,
         "messages": messages,
         "tools": _build_tools(has_camp_module),
         "tool_choice": "auto",
@@ -247,9 +247,25 @@ async def _call_llm(
         "Authorization": f"Bearer {settings.llm_api_key}",
         "Content-Type": "application/json",
     }
-    msg = await asyncio.wait_for(
-        _request_llm_message(url, headers, payload), timeout=min(settings.llm_timeout_sec, 20) if hardware else settings.llm_timeout_sec
-    )
+    async with asyncio.timeout(min(settings.llm_timeout_sec, 12) if hardware else settings.llm_timeout_sec):
+        try:
+            msg = await _request_llm_message(url, headers, payload)
+        except httpx.HTTPStatusError as exc:
+            # A workspace may restrict model access. Never retry an accepted
+            # response, a billing error, a rate limit or a timed-out call.
+            if not hardware or payload["model"] == settings.llm_model or exc.response.status_code not in (400, 403, 404):
+                raise
+            try:
+                body = exc.response.json()
+                code = body.get("error", body).get("code")
+            except (ValueError, AttributeError, httpx.ResponseNotRead):
+                raise exc from None
+            if code not in ("model_not_found", "ModelNotFound", "ModelNotSupported", "AccessDenied",
+                            "UnsupportedModel", "InvalidModel", "ModelAccessDenied"):
+                raise
+            logger.warning("Voice model unavailable, using configured chat model")
+            payload["model"] = settings.llm_model
+            msg = await _request_llm_message(url, headers, payload)
     actions: list[VoiceAction] = []
     for tc in msg.get("tool_calls") or []:
         fn = tc.get("function", {})
@@ -377,6 +393,13 @@ async def run_voice_agent(
     ):
         reply, _ = _local_fallback_chat(conn, device_row, user_text, has_camp_module, context)
         return reply, [], "local_status"
+    if hardware and conn is not None:
+        greeting = re.sub(r"[\s，,。.!！？?]", "", user_text)
+        if greeting in {"你好", "您好", "哈喽", "嗨", "在吗", "你在吗", "听得到吗", "能听见吗"}:
+            if greeting in {"听得到吗", "能听见吗"}:
+                return "听得很清楚。", [], "local_status"
+            return {"pro": "我在。", "humor": "在呢，搭子！", "assistant": "我在，你说。"}.get(
+                device_row["role_id"], "我在，请讲。"), [], "local_status"
     if settings.llm_enabled:
         prompt = _build_system_prompt(
             role_id=device_row["role_id"],
@@ -385,7 +408,7 @@ async def run_voice_agent(
             context=context,
         )
         if hardware:
-            prompt += "\n这是硬件语音对话，请立即给出简短口语回复，最多两句，不输出思考过程。"
+            prompt += "\n这是实时语音对话，直接回答，通常一句话，尽量在三十字内，不输出思考过程。"
         # Persist the short-lived dialogue state before yielding. Holding a
         # SQLite writer during network I/O blocks unrelated fast commands.
         if conn is not None and conn.in_transaction:

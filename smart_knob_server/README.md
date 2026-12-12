@@ -101,3 +101,11 @@ TTS 默认使用 `qwen-audio-3.1-tts-flash` 并复用已有百炼Key/工作空�
 cd smart_knob_server
 python tests/test_api.py
 ```
+
+## 2.3.3 圆屏语音响应
+
+0.5.5 圆屏无需重新烧录。北京百炼工作空间使用默认 3.1 Flash 语音模型时，连续对话自动在说话期间发送音频，等整句最终识别完成再解析指令。设备确认后才播放控灯结果。未收到第一包音频时允许回退到原 HTTP 接口，已播出的回答不会重新播放。服务异常时回退可能额外产生一次接口调用。
+
+- 原模型为 qwen4-max 时，圆屏默认使用 qwen3.8-flash，手机仍使用原配置。需要指定圆屏模型可在 .env 添加 HARDWARE_LLM_MODEL=qwen4-max。
+- 设置 HARDWARE_STREAM=false 可关闭实时识别与合成。自定义 ASR_URL 或 TTS_URL 的对应链路保留原接口。
+- 在宝塔日志搜索 Hardware voice first PCM。first_pcm_ms 从服务器收到停止录音到发出第一包语音，未计入圆屏本地断句和下行播放缓冲。asr_ms 为停止后的识别等待，state_ms 和 apply_ms 为状态读取和操作确认，reply_ms 为回复生成，tts_ms 为取得第一段音频。asr 和 tts 标出实际路径，route 标出本地或大模型回复。

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import re
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +50,9 @@ class Settings:
     llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1")
     llm_api_key: str = _llm_api_key()
     llm_model: str = os.getenv("LLM_MODEL", "deepseek-chat")
+    hardware_stream: bool = _optional_bool("HARDWARE_STREAM") is not False
+    hardware_model: str = os.getenv("HARDWARE_LLM_MODEL", "").strip()
+
     llm_timeout_sec: float = float(os.getenv("LLM_TIMEOUT_SEC", "60"))
     llm_stream: bool = _optional_bool("LLM_STREAM") is not False
     llm_enable_thinking: bool | None = _optional_bool("LLM_ENABLE_THINKING")
@@ -60,6 +65,20 @@ class Settings:
     asr_url: str = os.getenv("ASR_URL", "").strip()
     asr_timeout_sec: float = float(os.getenv("ASR_TIMEOUT_SEC", "20"))
     voice_vad_rms: int = int(os.getenv("VOICE_VAD_RMS", "300"))
+
+    @property
+    def beijing_workspace(self) -> bool:
+        base = urlsplit(self.llm_base_url)
+        return base.scheme == "https" and bool(re.fullmatch(
+            r"ws-[a-z0-9-]+[.]cn-beijing[.]maas[.]aliyuncs[.]com", base.hostname or ""))
+
+    @property
+    def voice_model(self) -> str:
+        if self.hardware_model:
+            return self.hardware_model
+        if self.beijing_workspace and self.llm_model == "qwen4-max":
+            return "qwen3.8-flash"
+        return self.llm_model
 
     @property
     def asr_api_key(self) -> str:

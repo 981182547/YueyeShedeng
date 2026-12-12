@@ -39,13 +39,28 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             seen.append(json.loads(request.content))
             return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': '您好'}}]})
         with patch.object(ai_agent, 'settings', replace(settings, llm_api_key='test-only', llm_model='qwen4-max',
-            llm_stream=False, llm_enable_thinking=True)), patch.object(ai_agent.httpx, 'AsyncClient',
+            llm_base_url='https://test.invalid', hardware_model='', llm_stream=False, llm_enable_thinking=True)), patch.object(ai_agent.httpx, 'AsyncClient',
             side_effect=lambda **kw: HTTP_CLIENT(transport=httpx.MockTransport(upstream), **kw)):
             await ai_agent._call_llm('test', [], '你好', False, hardware=True)
         self.assertEqual(seen[0]['model'], 'qwen4-max')
         self.assertIs(seen[0]['enable_thinking'], False)
         self.assertLessEqual(seen[0]['max_tokens'], 128)
         self.assertNotIn('extra_body', seen[0])
+
+    async def test_dial_flash_fallback_only_on_model_rejection(self):
+        config = replace(settings, llm_model="qwen4-max", hardware_model="qwen3.8-flash",
+                         llm_api_key="mock", llm_stream=False)
+        calls = []
+        def handle(request):
+            calls.append(json.loads(request.content)["model"])
+            if len(calls) == 1:
+                return httpx.Response(404, json={"error":{"code":"model_not_found"}})
+            return httpx.Response(200, json={"choices":[{"finish_reason":"stop","message":{"content":"你好"}}]})
+        with patch.object(ai_agent, "settings", config), patch.object(ai_agent.httpx, "AsyncClient",
+                side_effect=lambda **kw: HTTP_CLIENT(transport=httpx.MockTransport(handle), **kw)):
+            await ai_agent._call_llm("test", [], "hello", False, hardware=True)
+            await ai_agent._call_llm("test", [], "hello", False)
+        self.assertEqual(calls, ["qwen3.8-flash", "qwen4-max", "qwen4-max"])
 
     async def invoke(self, response, *, stream=True, camp=False, timeout=2):
         def upstream(request):
