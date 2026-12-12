@@ -165,6 +165,25 @@ void main() {
     },
   );
 
+  test('follow-up keeps the question until STT without queuing status toasts', () {
+    voice('listening', '', turn: 3);
+    voice('reply', '要打开几号灯？', turn: 3);
+    voice('finished', '', turn: 3);
+    final count = toasts.length;
+    voice('relistening', '', turn: 4);
+    expect(state.voiceActive, isTrue);
+    expect(state.lastVoiceReply, '要打开几号灯？');
+    voice('processing', '正在识别', turn: 4);
+    expect(state.statusLog, '正在识别');
+    voice('stt', '2号', turn: 4);
+    expect(state.lastVoiceReply, isEmpty);
+    expect(state.lastVoiceTranscript, '2号');
+    expect(toasts, hasLength(count));
+    voice('cancelled', '', turn: 5);
+    expect(state.voiceActive, isFalse);
+    expect(state.voiceProcessingText, isEmpty);
+  });
+
   test('forget network waits for matching device receipt', () async {
     telemetry({'auth_version': 1, 'sync': 2, 'local_authorized': true});
     state.onDeviceMessage(

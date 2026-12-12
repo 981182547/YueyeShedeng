@@ -810,8 +810,10 @@ class AppState extends ChangeNotifier {
             voiceProcessingText = zh
                 ? '正在聆听，说完自动发送'
                 : 'Listening. Pause to send.';
+            statusLog = voiceProcessingText;
           } else {
             _voiceActive = false;
+            if (statusLog == voiceProcessingText) statusLog = '';
             voiceProcessingText = '';
           }
           _hardwareVoiceTurn = turn;
@@ -864,12 +866,14 @@ class AppState extends ChangeNotifier {
           if (text == null) return;
           voiceErrorText = '';
           voiceProcessingText = text.isEmpty ? s.voiceProcessing : text;
+          statusLog = voiceProcessingText;
         } else if (event['event'] == 'stt') {
           if (text == null) return;
           lastVoiceTranscript = text;
           lastVoiceReply = '';
           voiceErrorText = '';
           voiceProcessingText = s.voiceProcessing;
+          statusLog = voiceProcessingText;
         } else if (event['event'] == 'reply') {
           if (text == null) return;
           voiceProcessingText = '';
