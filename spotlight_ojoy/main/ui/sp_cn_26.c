@@ -8937,4 +8937,3 @@ lv_font_t sp_cn_26 = {
 
 
 #endif /*#if SP_CN_26*/
-

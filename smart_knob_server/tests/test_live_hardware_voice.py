@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import replace
 import os
 import tempfile
+import time
 
 
 def main():
@@ -30,6 +31,7 @@ def main():
                     assert socket.receive_json()['type']=='hello'
                     socket.send_json({'type':'listen','state':'start','mode':'manual','turn':1})
                     for offset in range(0,len(pcm),960): socket.send_bytes(pcm[offset:offset+960])
+                    started = time.monotonic()
                     socket.send_json({'type':'listen','state':'stop'})
                     transcript = ''
                     actions = []
@@ -37,12 +39,15 @@ def main():
                     while True:
                         event = socket.receive()
                         if event.get('bytes') is not None:
+                            if not audio:
+                                print('LIVE_FIRST_PCM_MS', round((time.monotonic()-started)*1000), flush=True)
                             audio.extend(event['bytes'])
                             continue
                         import json
                         data=json.loads(event['text'])
                         kind=data.get('type')
                         if kind=='stt':
+                            print('LIVE_ASR_MS', round((time.monotonic()-started)*1000), flush=True)
                             transcript=data['text']; print('LIVE_ASR:',transcript,flush=True)
                         elif kind=='get_state':
                             socket.send_json({'type':'ack','id':data['id'],'ok':True,'state':{'brightness':100,'test_board':True}})

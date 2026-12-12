@@ -7,6 +7,7 @@ import struct
 import wave
 import unittest
 import tempfile
+import httpx
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -201,6 +202,18 @@ class FastCommandTests(unittest.IsolatedAsyncioTestCase):
                 await ai_agent.run_voice_agent(None, {'role_id': 'pro', 'memory_enabled': False}, [],
                     '不要打开顶灯', False, {}, hardware=True)
             self.assertEqual(caught.exception.status_code, 504)
+
+    async def test_billing_failure_has_actionable_message_without_fallback_actions(self):
+        response = httpx.Response(400, json={'error': {'code': 'Arrearage'}},
+                                 request=httpx.Request('POST', 'https://model.example/chat'))
+        error = httpx.HTTPStatusError('upstream failed', request=response.request, response=response)
+        with patch.object(ai_agent, 'settings', replace(ai_agent.settings, llm_api_key='test-only')), \
+             patch.object(ai_agent, '_call_llm', new=AsyncMock(side_effect=error)):
+            with self.assertRaises(hw.HTTPException) as caught:
+                await ai_agent.run_voice_agent(None, {'role_id': 'pro', 'memory_enabled': False}, [],
+                    '你好', False, {}, hardware=True)
+            self.assertEqual(caught.exception.status_code, 503)
+            self.assertIn('计费', caught.exception.detail)
 
 
 if __name__=='__main__': unittest.main()

@@ -112,7 +112,7 @@ def asr_failure(response: httpx.Response) -> AsrError:
         result.reason = next((reason for token, reason in (
             ("decode", "audio_decode"), ("format", "audio_format"), ("sample_rate", "audio_sample_rate"),
             ("model", "model_compatibility"), ("parameter", "request_parameter")
-        ) if token in detail), category)
+        ) if category == "asr_request" and token in detail), category)
         return result
     if code in {"Arrearage", "ArrearageError", "InsufficientBalance", "insufficient_quota"}:
         return failure(503, "asr_billing", "语音识别服务欠费或额度不足，请管理员检查百炼账单与模型额度")

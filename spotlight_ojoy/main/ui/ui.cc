@@ -267,6 +267,8 @@ lv_obj_t *ProductUi::Slider(int y,const char *text,int value,UiAction action) {
   Text(root_,76,y-7,76,text,muted);
   slider_values_[slot]=Text(root_,355,y-7,66,"",white,&lv_font_montserrat_16);
   auto *slider=lv_slider_create(root_);slider_objects_[slot]=slider;
+  lv_obj_remove_flag(slider,LV_OBJ_FLAG_ADV_HITTEST);
+  lv_obj_add_flag(slider,LV_OBJ_FLAG_PRESS_LOCK);
   lv_obj_set_pos(slider,167,y+4);lv_obj_set_size(slider,176,10);
   lv_slider_set_range(slider,action==UiAction::Backlight?5:0,100);
   lv_slider_set_value(slider,value,LV_ANIM_OFF);
@@ -365,7 +367,7 @@ void ProductUi::Paint() {
   const int values[]={state_.brightness,state_.volume,state_.backlight};
   for(int i=0;i<3;++i)if(slider_objects_[i]&&!lv_slider_is_dragged(slider_objects_[i])) {
     lv_slider_set_value(slider_objects_[i],values[i],LV_ANIM_OFF);
-    std::snprintf(text,sizeof(text),"%d%%",lv_slider_get_value(slider_objects_[i]));Label(slider_values_[i],text);
+    std::snprintf(text,sizeof(text),"%d%%",int(lv_slider_get_value(slider_objects_[i])));Label(slider_values_[i],text);
   }
 }
 } // namespace spotlight

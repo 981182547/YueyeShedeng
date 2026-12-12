@@ -329428,4 +329428,3 @@ lv_font_t sp_cn_20 = {
 
 
 #endif /*#if SP_CN_20*/
-

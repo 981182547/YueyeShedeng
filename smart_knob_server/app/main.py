@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 import secrets
+import logging
 from typing import AsyncIterator
 
 from fastapi import FastAPI
@@ -20,6 +21,14 @@ from .services.http_client import server_http_pool
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # Only our bounded diagnostics: HTTP client INFO can contain signed audio URLs.
+    diagnostics = logging.getLogger("app")
+    if not diagnostics.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+        diagnostics.addHandler(handler)
+    diagnostics.setLevel(logging.INFO)
+    diagnostics.propagate = False
     init_db()
     audio_decoder_available()
     async with server_http_pool():
@@ -29,7 +38,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="SPOTLIGHT 2.0 Cloud API",
     description="车载智能语音旋钮 2.0（射灯 + 露营机构选配）FastAPI 后端：多轮记忆 AI 对话、套餐卡密与 OTA 管理",
-    version="2.2.0",
+    version="2.3.0",
     lifespan=lifespan,
 )
 
@@ -94,4 +103,5 @@ def health() -> dict[str, object]:
         "requires_token": not settings.enable_test_access or bool(settings.api_access_token),
         "activation_version": 1,
         "hardware_audio_ready": audio_decoder_available(),
+        "asr_model": settings.asr_model,
     }

@@ -162,6 +162,8 @@ async def _request_llm_message(url: str, headers: dict, payload: dict) -> dict:
         calls: dict[int, dict] = {}
         finish_reason = None
         async with client.stream("POST", url, json=payload, headers=headers, timeout=settings.llm_timeout_sec) as resp:
+            if resp.is_error:
+                await resp.aread()
             resp.raise_for_status()
             async for line in resp.aiter_lines():
                 if not line.startswith("data:"):
@@ -466,6 +468,15 @@ async def run_voice_agent(
             logger.warning("LLM fallback: %s, status=%s", type(error).__name__, status)
             if hardware:
                 from fastapi import HTTPException
+                if isinstance(error, httpx.HTTPStatusError):
+                    try:
+                        body = error.response.json()
+                        detail = body.get("error", body)
+                        code = detail.get("code") if isinstance(detail, dict) else None
+                    except (ValueError, httpx.ResponseNotRead):
+                        code = None
+                    if code in {"Arrearage", "ArrearageError", "InsufficientBalance", "insufficient_quota"}:
+                        raise HTTPException(503, "聊天模型额度或计费状态异常，请管理员检查百炼；明确的控灯指令仍可使用") from None
                 timeout = isinstance(error, (httpx.TimeoutException, TimeoutError))
                 raise HTTPException(504 if timeout else 502,
                     "智能对话超时，请稍后重试" if timeout else "智能对话暂时不可用，请稍后重试") from None

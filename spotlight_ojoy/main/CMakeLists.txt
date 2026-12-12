@@ -6,3 +6,4 @@ idf_component_register(
                   esp_event esp_websocket_client esp_codec_dev bt cjson mbedtls esp_http_client lvgl
 )
 target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++17>)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE LV_LVGL_H_INCLUDE_SIMPLE)
