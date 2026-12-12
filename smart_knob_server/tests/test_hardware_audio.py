@@ -88,7 +88,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                 'code': 'sk-private-value', 'message': 'Invalid audio format private-url'}}))
             self.assertEqual(failure.code, code)
             self.assertEqual(failure.provider_code, 'other')
-            self.assertEqual(failure.reason, 'audio_format')
+            self.assertEqual(failure.reason, 'audio_format' if status == 400 else code)
         for body in ({'error': {'code': {}}}, [], None):
             self.assertEqual(audio.asr_failure(httpx.Response(400, json=body)).code, 'asr_request')
         self.assertEqual(audio.asr_failure(httpx.Response(400, text='not-json')).code, 'asr_request')
