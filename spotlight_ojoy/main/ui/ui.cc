@@ -212,6 +212,10 @@ void ProductUi::BuildVoice() {
   mic_label_=Text(mic_button_,0,0,264,"按住说话");lv_obj_center(mic_label_);
   Callback(mic_button_,LV_EVENT_PRESSED,[this]{
     if(voice_held_)return;
+    if(!state_.voice || !state_.wifi || !state_.factory_ready) {
+      Send(UiAction::VoiceStart); // Application explains why capture is unavailable.
+      return;
+    }
     voice_held_=true;state_.phase=2;
     Send(UiAction::VoiceStart);Paint();
   });
