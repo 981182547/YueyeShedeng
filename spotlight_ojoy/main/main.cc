@@ -93,6 +93,8 @@ std::mutex state_mutex, socket_mutex, config_mutex, ui_mutex;
 std::mutex voice_mutex;
 spotlight::VoiceSession voice_session;
 std::atomic<uint32_t> socket_epoch{0};
+// ws_up means an acknowledged session. TCP upgrade alone is not enough.
+int64_t hello_deadline = 0; // voice_mutex
 bool socket_events_enabled = false; // voice_mutex; disable before stop/destroy.
 struct SocketContext {
   uint32_t epoch = 0;
@@ -129,13 +131,23 @@ std::string Encode(cJSON *json) {
   cJSON_free(raw);
   return text;
 }
-bool SendText(const std::string &text, uint32_t epoch = 0,
-              uint32_t generation = 0) {
-  std::lock_guard<std::mutex> guard(socket_mutex);
-  return socket_client && ws_up && (!epoch || epoch == socket_epoch.load()) &&
-         (!generation || talk.AcceptsTurn(generation)) &&
-         esp_websocket_client_send_text(socket_client, text.data(), text.size(),
-                                        pdMS_TO_TICKS(500)) == int(text.size());
+// NetworkTask is the only task allowed to replace or destroy the client.
+// A rejected stale write must never tear down a newer connection.
+void FailSocket(uint32_t epoch, const char *reason);
+bool SendText(const std::string &text, uint32_t epoch,
+              uint32_t generation = 0, bool hello = false) {
+  bool sent;
+  {
+    std::lock_guard<std::mutex> guard(socket_mutex);
+    if (!epoch || epoch != socket_epoch.load() || (!hello && !ws_up) ||
+        (generation && !talk.AcceptsTurn(generation)))
+      return false;
+    sent = socket_client && esp_websocket_client_is_connected(socket_client) &&
+           esp_websocket_client_send_text(socket_client, text.data(), text.size(),
+                                          pdMS_TO_TICKS(500)) == int(text.size());
+  }
+  if (!sent) FailSocket(epoch, hello ? "hello write" : "control write");
+  return sent;
 }
 void SendJson(cJSON *json, uint32_t epoch) {
   SendText(Encode(json), epoch);
@@ -191,13 +203,32 @@ void VoiceStatus(uint32_t generation, Phase next, const char *event = nullptr,
 // Caller holds voice_mutex. Invalidate queued jobs before publishing offline.
 void DisconnectVoice() {
   ++socket_epoch;
+  if (dialog) {
+    std::lock_guard<std::mutex> ui_guard(ui_mutex);
+    ui_error = "正在连接语音服务";
+    processing.clear();
+  }
   voice_session.Close();
+  hello_deadline = 0;
+  report_dirty = true;
   ws_up = false;
   dialog = false;
   farewell_turn = 0;
-  talk.Cancel();
+  talk.ResetLink();
   phase = Offline;
   ending = true;
+}
+void FailSocketLocked(uint32_t epoch, const char *reason, int code = 0) {
+  if (!socket_events_enabled || !epoch || epoch != socket_epoch.load()) return;
+  ESP_LOGW(TAG, "Voice WS down epoch=%u reason=%s code=%d phase=%d wifi=%d",
+           unsigned(epoch), reason, code, int(phase.load()), int(wifi_up.load()));
+  socket_events_enabled = false;
+  DisconnectVoice();
+  reconnect = true;
+}
+void FailSocket(uint32_t epoch, const char *reason) {
+  std::lock_guard<std::mutex> guard(voice_mutex);
+  FailSocketLocked(epoch, reason);
 }
 bool Save(const char *key, const std::string &value) {
   nvs_handle_t nvs;
@@ -323,7 +354,7 @@ void StartDialog() {
   std::unique_lock<std::mutex> guard(voice_mutex);
   if (!ws_up || phase == Offline) {
     guard.unlock();
-    Event("error", "语音服务未连接，请检查 Wi-Fi");
+    Event("error", wifi_up ? "正在连接语音服务" : "请先连接 Wi-Fi");
     return;
   }
   if (dialog || !ai_enabled) return;
@@ -440,16 +471,34 @@ void SocketEvent(void *context, esp_event_base_t, int32_t id, void *event) {
       connection->epoch = ++socket_epoch;
       dialog = false;
       voice_session.Open(connection->epoch);
-      talk.Cancel();
-      phase =
-          Offline; // Server hello must establish the session before talking.
-      ws_up = true;
-    } else if (!connection->epoch || connection->epoch != socket_epoch.load()) {
-      return;
+      talk.ResetLink();
+      phase = Offline;
+      ws_up = false;
+      hello_deadline = esp_timer_get_time() + 8000000;
+      ESP_LOGI(TAG, "Voice WS connected epoch=%u, awaiting hello",
+               unsigned(connection->epoch));
     }
     epoch = connection->epoch;
-    if (id == WEBSOCKET_EVENT_DISCONNECTED || id == WEBSOCKET_EVENT_ERROR) {
-      DisconnectVoice();
+    if (id == WEBSOCKET_EVENT_DISCONNECTED || id == WEBSOCKET_EVENT_ERROR ||
+        id == WEBSOCKET_EVENT_CLOSED || id == WEBSOCKET_EVENT_FINISH) {
+      if (!epoch) {
+        // Connection failed before the upgrade. Do not wait for activation expiry.
+        ESP_LOGW(TAG, "Voice WS connect failed event=%d", int(id));
+        socket_events_enabled = false;
+        reconnect = true;
+      } else {
+        FailSocketLocked(epoch, "transport", int(id));
+      }
+      return;
+    }
+    if (!epoch || epoch != socket_epoch.load()) return;
+    if (id == WEBSOCKET_EVENT_DATA && data->op_code == 8) {
+      int code = 0;
+      if (data->payload_offset == 0 && data->data_len >= 2) {
+        auto *p = reinterpret_cast<const uint8_t *>(data->data_ptr);
+        code = (int(p[0]) << 8) | p[1];
+      }
+      FailSocketLocked(epoch, "peer close", code);
       return;
     }
   }
@@ -459,7 +508,7 @@ void SocketEvent(void *context, esp_event_base_t, int32_t id, void *event) {
   } else if (id == WEBSOCKET_EVENT_DATA) {
     auto &fragment = connection->fragment;
     auto &opcode = connection->opcode;
-    if (data->op_code == 8 || data->op_code == 9 || data->op_code == 10)
+    if (data->op_code == 9 || data->op_code == 10)
       return;
     if (data->payload_offset == 0) {
       fragment.clear();
@@ -492,12 +541,21 @@ void HandleSocket(cJSON *json, uint32_t epoch) {
   const auto kind = String(json, "type"), session = String(json, "session_id");
   const int turn = Number(json, "turn", -1);
   std::unique_lock<std::mutex> guard(voice_mutex);
-  if (!epoch || epoch != socket_epoch.load() || !ws_up)
+  if (!epoch || epoch != socket_epoch.load() || !socket_events_enabled)
     return;
   if (kind == "hello") {
-    if (!voice_session.Hello(epoch, session))
+    if (!hello_deadline || !voice_session.Hello(epoch, session))
       return;
+    hello_deadline = 0;
     phase = Idle;
+    ws_up = true;
+    report_dirty = true;
+    {
+      std::lock_guard<std::mutex> ui_guard(ui_mutex);
+      ui_error.clear();
+      processing.clear();
+    }
+    ESP_LOGI(TAG, "Voice WS ready epoch=%u", unsigned(epoch));
     guard.unlock();
     NotifyEvent("connected", "");
     return;
@@ -686,7 +744,7 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
   if (op == 0xf1) {
     SendText("{\"type\":\"hello\",\"version\":1,\"audio_params\":{\"format\":"
              "\"pcm\",\"sample_rate\":16000,\"channels\":1}}",
-             epoch);
+             epoch, 0, true);
     return;
   }
   cJSON *json =
@@ -943,6 +1001,7 @@ void ControlTask(void *) {
 }
 void NetworkTask(void *) {
   int failures = 0;
+  spotlight::VoiceRetry retry;
   int64_t next_activation = 0, offline_since = 0, last_ping = 0;
   while (true) {
     if (!wifi_up) {
@@ -981,19 +1040,30 @@ void NetworkTask(void *) {
       reconnect = true;
       offline_since = esp_timer_get_time();
     }
+    const auto now = esp_timer_get_time();
+    {
+      std::lock_guard<std::mutex> guard(voice_mutex);
+      if (hello_deadline && now >= hello_deadline)
+        FailSocketLocked(socket_epoch.load(), "hello timeout");
+    }
     if (ws_up) {
-      offline_since = esp_timer_get_time();
-      if (offline_since - last_ping > 30000000) {
-        SendText("{\"type\":\"ping\"}");
-        last_ping = offline_since;
+      retry.Ready();
+      offline_since = now;
+      const uint32_t epoch = socket_epoch.load();
+      if (!socket_client || !esp_websocket_client_is_connected(socket_client)) {
+        FailSocket(epoch, "transport inactive");
+      } else if (now - last_ping > 30000000) {
+        SendText("{\"type\":\"ping\"}", epoch);
+        last_ping = now;
       }
-    } else if (offline_since &&
-               esp_timer_get_time() - offline_since > 45000000) {
+    } else if (offline_since && now - offline_since > 45000000) {
       activated = false;
       offline_since = 0;
       continue;
     }
-    if (reconnect.exchange(false) || !socket_client) {
+    if (retry.Due(now) && (reconnect.exchange(false) || !socket_client)) {
+      retry.Attempt(now);
+      ESP_LOGI(TAG, "Voice WS connecting");
       std::string url, headers;
       {
         std::lock_guard<std::mutex> guard(config_mutex);
@@ -1010,7 +1080,8 @@ void NetworkTask(void *) {
       }
       std::lock_guard<std::mutex> guard(socket_mutex);
       if (socket_client) {
-        esp_websocket_client_stop(socket_client);
+        // destroy also waits for a running task. A peer close may have
+        // already stopped it, so do not call stop on an inactive client.
         esp_websocket_client_destroy(socket_client);
         socket_client = nullptr;
       }
@@ -1019,18 +1090,29 @@ void NetworkTask(void *) {
       cfg.uri = url.c_str();
       cfg.headers = headers.c_str();
       cfg.crt_bundle_attach = esp_crt_bundle_attach;
-      cfg.reconnect_timeout_ms = 3000;
+      // One retry owner for both clean closes and transport errors.
+      cfg.disable_auto_reconnect = true;
+      cfg.ping_interval_sec = 8;
+      cfg.pingpong_timeout_sec = 12;
       cfg.network_timeout_ms = 3000;
       cfg.buffer_size = 2048;
       socket_client = esp_websocket_client_init(&cfg);
       if (socket_client) {
-        esp_websocket_register_events(socket_client, WEBSOCKET_EVENT_ANY,
-                                      SocketEvent, &socket_context);
-        {
-          std::lock_guard<std::mutex> guard(voice_mutex);
-          socket_events_enabled = true;
+        auto rc = esp_websocket_register_events(socket_client, WEBSOCKET_EVENT_ANY,
+                                                 SocketEvent, &socket_context);
+        if (rc == ESP_OK) {
+          {
+            std::lock_guard<std::mutex> guard(voice_mutex);
+            socket_events_enabled = true;
+          }
+          rc = esp_websocket_client_start(socket_client);
         }
-        esp_websocket_client_start(socket_client);
+        if (rc != ESP_OK) {
+          ESP_LOGW(TAG, "Voice WS start failed: %s", esp_err_to_name(rc));
+          reconnect = true;
+        }
+      } else {
+        ESP_LOGW(TAG, "Voice WS init failed");
       }
     }
     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -1098,6 +1180,12 @@ void CaptureTask(void *) {
       // An empty recognition is not a follow-up. Keep the original timeout.
       if (!retry_silence.exchange(false)) deadline = now + Gate::kIdleUs;
       gate.Reset(deadline - Gate::kIdleUs);
+      if (!spotlight::TalkRequest::Held(gesture) &&
+          !spotlight::TalkRequest::Cancelled(gesture)) {
+        // A link reset is local only. Never send an end_dialog on a fresh socket.
+        if (!ws_up && talk.Get() == gesture) NotifyEvent("cancelled", "", generation);
+        continue;
+      }
       if (spotlight::TalkRequest::Cancelled(gesture)) {
         if (generation == farewell_turn) {
           char msg[112];
@@ -1147,6 +1235,7 @@ void CaptureTask(void *) {
         VoiceStatus(generation, Error, "error", "语音连接已中断，请稍后重试");
         continue;
       }
+      ESP_LOGI(TAG, "Voice start epoch=%u turn=%u", unsigned(epoch), unsigned(generation));
       recording = true;
       sent_bytes = 0;
     }
@@ -1177,6 +1266,7 @@ void CaptureTask(void *) {
         if (talk.Get() != gesture || !dialog) break;
         constexpr int bytes = kSamples * sizeof(int16_t);
         if (!socket_client || !ws_up || socket_epoch.load() != epoch ||
+            !esp_websocket_client_is_connected(socket_client) ||
             esp_websocket_client_send_bin(socket_client,
                 reinterpret_cast<const char *>(samples), bytes,
                 pdMS_TO_TICKS(200)) != bytes) {
@@ -1186,7 +1276,7 @@ void CaptureTask(void *) {
         sent_bytes += bytes;
       }
       if (failed) {
-        SendText("{\"type\":\"abort\"}", epoch);
+        FailSocket(epoch, "audio write");
         talk.ReleaseIf(generation);
         recording = false;
         VoiceStatus(generation, Error, "error",
@@ -1347,7 +1437,7 @@ void ReportLights() {
 void Report() {
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.4");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.5");
   if (displayed_dial >= 0)
     cJSON_AddNumberToObject(telemetry, "dial", displayed_dial);
   cJSON_AddBoolToObject(telemetry, "flk", false);
@@ -1573,7 +1663,7 @@ extern "C" void app_main() {
   ui.Init(TouchAction);
 
   int64_t settings_due = 0, dial_retry = 0;
-  ESP_LOGI(TAG, "OJoy 0.5.4 imu=%d display=%d volume=%d", devices.imu_ok(),
+  ESP_LOGI(TAG, "OJoy 0.5.5 imu=%d display=%d volume=%d", devices.imu_ok(),
            display_light.load(), audio.volume.load());
   ESP_LOGI(TAG, "Internal free=%u largest=%u, PSRAM free=%u",
            unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),

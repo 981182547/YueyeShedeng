@@ -56,5 +56,27 @@ int main() {
   assert(session.Accepts(11, "server-b", request.Generation(second), request));
   request.Cancel();
   assert(!session.Accepts(11, "server-b", request.Generation(second), request));
+  request.ResetLink();
+  session.Close();
+  assert(!request.Cancelled(request.Get()) && !request.Held(request.Get()));
+  assert(!session.Accepts(11, "server-b", request.Generation(second), request));
+  session.Open(12);
+  assert(!session.Hello(11, "server-b"));
+  assert(session.Hello(12, "server-c"));
+  assert(!request.AcceptsTurn(request.Generation(second)));
+  auto third = request.Press();
+  assert(session.Accepts(12, "server-c", request.Generation(third), request));
+  spotlight::VoiceRetry retry;
+  int64_t now = 100000;
+  for (int seconds : {1, 2, 4, 8, 8}) {
+    assert(retry.Due(now));
+    retry.Attempt(now);
+    now += seconds * 1000000;
+    assert(!retry.Due(now - 1));
+  }
+  retry.Ready();
+  assert(retry.Due(now - 1));
+  retry.Attempt(now);
+  assert(retry.Due(now + 1000000));
   std::puts("TALK_REQUEST_TESTS_PASSED");
 }

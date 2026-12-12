@@ -15,6 +15,9 @@ public:
     }
   }
   void Cancel() { Next(2); }
+  // Local invalidation only. Unlike an explicit exit, opening/losing a
+  // connection must never send an abort before the mandatory hello.
+  void ResetLink() { Next(0); }
   bool ReleaseIf(uint32_t generation) {
     auto old = request_.load();
     while (Generation(old) == generation && !Cancelled(old)) {
@@ -46,6 +49,20 @@ private:
     return next;
   }
   std::atomic<uint32_t> request_{0};
+};
+
+// Single-owner retries. New attempts are separated by 1/2/4/8 seconds.
+// A completed server hello removes the backoff, including after long outages.
+class VoiceRetry {
+public:
+  bool Due(int64_t now) const { return now >= due_; }
+  void Attempt(int64_t now) {
+    due_ = now + delay_;
+    if (delay_ < 8000000) delay_ *= 2;
+  }
+  void Ready() { due_ = 0; delay_ = 1000000; }
+private:
+  int64_t due_ = 0, delay_ = 1000000;
 };
 
 // Guard with the application's voice mutex together with gesture/RPC mutations.
