@@ -122,6 +122,41 @@ void main() {
   int requestId() =>
       ByteData.sublistView(Uint8List.fromList(ble.writes.last)).getUint32(4);
 
+  test('encrypted status and owner verification precede local controls', () {
+    ble.waitingForStatus = true;
+    expect(state.linkLabel, state.s.syncing);
+    state.togglePower();
+    expect(state.allDark, isTrue);
+    ble.waitingForStatus = false;
+    telemetry({
+      'auth_version': 1,
+      'local_authorized': false,
+      'pairing_open': false,
+      'test': true,
+      'instrument': 1,
+    });
+    expect(state.linkLabel, state.s.verifying);
+    state.pushDialToKnob(1);
+    state.calibrateImu();
+    state.toggleGroup(kGroups.first);
+    expect(ble.writes, isEmpty);
+    expect(state.pendingDialId, isNull);
+    expect(state.instrument.busy, isFalse);
+    expect(state.allDark, isTrue);
+    voice('local_ready', null);
+    expect(state.linkLabel, state.s.controlsReady);
+    state.toggleGroup(kGroups.first);
+    expect(ble.writes.single, [0xa5, 0x16, 0, 2, 1, 1]);
+    voice('pairing_required', null);
+    expect(state.canControl, isFalse);
+    telemetry({
+      'auth_version': 1,
+      'local_authorized': false,
+      'pairing_open': true,
+    });
+    expect(state.canControl, isTrue);
+  });
+
   test(
     'level requires matching request, stationary capture and saved reference',
     () {

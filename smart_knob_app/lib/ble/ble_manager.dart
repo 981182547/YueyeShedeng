@@ -43,6 +43,21 @@ class BleManager {
   BluetoothCharacteristic? _rx;
   int _mtu = 23;
   bool notifyReady = false;
+  bool waitingForStatus = false;
+  Timer? _queryTimer;
+  int _queries = 0;
+
+  // Encrypted writes can be refused while the OS is showing its pairing
+  // prompt. Never retry an action. Only query until we see a device report.
+  void _requestStatus() {
+    if (!waitingForStatus || !isConnected) return;
+    if (++_queries > 4) {
+      _log(_s.syncTimeout);
+      return;
+    }
+    unawaited(send(Protocol.query()));
+    _queryTimer = Timer(const Duration(seconds: 4), _requestStatus);
+  }
 
   Conn _state = Conn.disconnected;
   Conn get state => _state;
@@ -106,14 +121,14 @@ class BleManager {
   }
 
   static String describeAdapter(S s, BluetoothAdapterState st) => switch (st) {
-        BluetoothAdapterState.on => s.adapterOn(),
-        BluetoothAdapterState.off => s.adapterOff(),
-        BluetoothAdapterState.turningOn => s.adapterTurningOn(),
-        BluetoothAdapterState.turningOff => s.adapterTurningOff(),
-        BluetoothAdapterState.unauthorized => s.adapterUnauthorized(),
-        BluetoothAdapterState.unavailable => s.adapterUnavailable(),
-        _ => s.adapterUnknown(),
-      };
+    BluetoothAdapterState.on => s.adapterOn(),
+    BluetoothAdapterState.off => s.adapterOff(),
+    BluetoothAdapterState.turningOn => s.adapterTurningOn(),
+    BluetoothAdapterState.turningOff => s.adapterTurningOff(),
+    BluetoothAdapterState.unauthorized => s.adapterUnauthorized(),
+    BluetoothAdapterState.unavailable => s.adapterUnavailable(),
+    _ => s.adapterUnknown(),
+  };
 
   Future<bool> _ensureReady() async {
     if (await FlutterBluePlus.isSupported == false) {
@@ -142,7 +157,9 @@ class BleManager {
     return true;
   }
 
-  Future<void> startScan({Duration timeout = const Duration(seconds: 8)}) async {
+  Future<void> startScan({
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
     if (!await _ensureReady()) return;
 
     scanResults.clear();
@@ -152,22 +169,19 @@ class BleManager {
     _log(_s.bleScanning);
 
     await _scanSub?.cancel();
-    _scanSub = FlutterBluePlus.scanResults.listen(
-      (results) {
-        for (final r in results) {
-          final i = scanResults.indexWhere(
-            (e) => e.device.remoteId == r.device.remoteId,
-          );
-          if (i >= 0) {
-            scanResults[i] = r;
-          } else {
-            scanResults.add(r);
-          }
+    _scanSub = FlutterBluePlus.scanResults.listen((results) {
+      for (final r in results) {
+        final i = scanResults.indexWhere(
+          (e) => e.device.remoteId == r.device.remoteId,
+        );
+        if (i >= 0) {
+          scanResults[i] = r;
+        } else {
+          scanResults.add(r);
         }
-        if (results.isNotEmpty) onScanUpdate?.call();
-      },
-      onError: (e) => _log(_s.bleScanError(e)),
-    );
+      }
+      if (results.isNotEmpty) onScanUpdate?.call();
+    }, onError: (e) => _log(_s.bleScanError(e)));
 
     try {
       await FlutterBluePlus.startScan(timeout: timeout);
@@ -176,9 +190,11 @@ class BleManager {
     }
 
     if (_state == Conn.scanning) {
-      _log(scanResults.isEmpty
-          ? _s.bleNoneFound
-          : _s.bleFoundN(scanResults.length));
+      _log(
+        scanResults.isEmpty
+            ? _s.bleNoneFound
+            : _s.bleFoundN(scanResults.length),
+      );
       _setState(Conn.disconnected);
     }
   }
@@ -196,7 +212,9 @@ class BleManager {
     }
     final adv = r.advertisementData.advName;
     final plat = r.device.platformName;
-    return Protocol.deviceNames.any((n) => adv.startsWith(n) || plat.startsWith(n));
+    return Protocol.deviceNames.any(
+      (n) => adv.startsWith(n) || plat.startsWith(n),
+    );
   }
 
   Future<void> connectTo(BluetoothDevice device) async {
@@ -205,14 +223,18 @@ class BleManager {
       await disconnect(silent: true);
     }
 
+    _retryTimer?.cancel();
     _setState(Conn.connecting);
     _device = device;
-    final name =
-        device.platformName.isEmpty ? _s.unknownDevice : device.platformName;
+    final generation = ++_connectionGeneration;
+    final name = device.platformName.isEmpty
+        ? _s.unknownDevice
+        : device.platformName;
     _log(_s.bleConnectingTo(name));
 
     try {
       await device.connect(timeout: const Duration(seconds: 15));
+      if (generation != _connectionGeneration) return;
       try {
         _mtu = await device.requestMtu(247).timeout(const Duration(seconds: 5));
       } catch (_) {
@@ -220,39 +242,37 @@ class BleManager {
         _log(_s.bleMtuSkipped);
       }
 
-      final services =
-          await device.discoverServices().timeout(const Duration(seconds: 15));
+      final services = await device.discoverServices().timeout(
+        const Duration(seconds: 15),
+      );
 
+      if (generation != _connectionGeneration) return;
       BluetoothCharacteristic? rx;
       for (final svc in services) {
         for (final c in svc.characteristics) {
           if (c.uuid == Guid(Protocol.rxUuid)) rx = c;
         }
       }
-      if (rx == null) {
-        for (final svc in services) {
-          for (final c in svc.characteristics) {
-            if (c.properties.write || c.properties.writeWithoutResponse) {
-              rx = c;
-              break;
-            }
-          }
-          if (rx != null) break;
-        }
-        if (rx != null) _log(_s.bleFallbackWrite(rx.uuid));
-      }
-      if (rx == null) {
+      if (rx == null ||
+          (!rx.properties.write && !rx.properties.writeWithoutResponse)) {
+        await disconnect(silent: true);
         _log(_s.bleNoWritable);
-        await disconnect();
         return;
       }
       _rx = rx;
 
-      await _subscribeNotify(services);
+      await _subscribeNotify(services, generation);
+      if (generation != _connectionGeneration) return;
+      if (!notifyReady) {
+        await disconnect(silent: true);
+        return;
+      }
 
       await _connSub?.cancel();
+      if (generation != _connectionGeneration) return;
       _connSub = device.connectionState.listen((s) {
-        if (s == BluetoothConnectionState.disconnected &&
+        if (generation == _connectionGeneration &&
+            s == BluetoothConnectionState.disconnected &&
             _state == Conn.connected) {
           _log(_s.bleLost);
           _cleanup();
@@ -266,19 +286,26 @@ class BleManager {
       _retry = 0;
       onRemember?.call(_lastDeviceId!, name);
 
+      waitingForStatus = true;
+      _queries = 0;
       _setState(Conn.connected);
-      _log(_s.bleConnected);
-      await send(Protocol.query());
+      _log(_s.syncPairing);
+      _requestStatus();
     } on TimeoutException {
+      if (generation != _connectionGeneration) return;
+      await disconnect(silent: true);
       _log(_s.bleTimeout);
-      await disconnect();
     } catch (e) {
+      if (generation != _connectionGeneration) return;
+      await disconnect(silent: true);
       _log(_s.bleConnectFailed(e));
-      await disconnect();
     }
   }
 
-  Future<void> _subscribeNotify(List<BluetoothService> services) async {
+  Future<void> _subscribeNotify(
+    List<BluetoothService> services,
+    int generation,
+  ) async {
     notifyReady = false;
     BluetoothCharacteristic? tx;
     for (final svc in services) {
@@ -292,9 +319,12 @@ class BleManager {
     }
     try {
       await _notifySub?.cancel();
-      _notifySub = tx.onValueReceived.listen(_onDeviceData);
+      if (generation != _connectionGeneration) return;
+      _notifySub = tx.onValueReceived.listen((data) {
+        if (generation == _connectionGeneration) _onDeviceData(data);
+      });
       await tx.setNotifyValue(true);
-      notifyReady = true;
+      if (generation == _connectionGeneration) notifyReady = true;
     } catch (e) {
       _log(_s.bleNotifyFailed(e));
     }
@@ -321,6 +351,18 @@ class BleManager {
       if (_rxBuf.length < 4 + len) return;
       final payload = _rxBuf.sublist(4, 4 + len);
       _rxBuf.removeRange(0, 4 + len);
+      if (waitingForStatus &&
+          ((op == Protocol.opStatus &&
+                  payload.length >= 9 &&
+                  payload[4] != Protocol.fwVersionKnob) ||
+              (op == Protocol.opTelemetry &&
+                  TelemetryPacket.parse(payload) != null) ||
+              (op == Protocol.opMotorStatus &&
+                  MotorStatusPacket.parse(payload) != null))) {
+        _queryTimer?.cancel();
+        waitingForStatus = false;
+        _log(_s.bleConnected);
+      }
       onDeviceMessage?.call(op, payload);
     }
   }
@@ -329,7 +371,8 @@ class BleManager {
     if (!autoReconnect || _lastDeviceId == null) return;
     _retryTimer?.cancel();
     const backoff = [2, 4, 8, 15, 30];
-    final delay = backoff[_retry < backoff.length ? _retry : backoff.length - 1];
+    final delay =
+        backoff[_retry < backoff.length ? _retry : backoff.length - 1];
     _retry++;
     _log(_s.bleRetryIn(delay));
     _retryTimer = Timer(Duration(seconds: delay), () {
@@ -405,6 +448,8 @@ class BleManager {
 
   void _cleanup() {
     _connectionGeneration++;
+    _queryTimer?.cancel();
+    waitingForStatus = false;
     _scanSub?.cancel();
     _scanSub = null;
     _connSub?.cancel();
@@ -413,6 +458,7 @@ class BleManager {
     _notifySub = null;
     _rxBuf.clear();
     _rx = null;
+    _device = null;
     _mtu = 23;
     notifyReady = false;
   }

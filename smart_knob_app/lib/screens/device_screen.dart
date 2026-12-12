@@ -27,19 +27,14 @@ class _DeviceScreenState extends State<DeviceScreen> {
     final wifi = st.wifiStatus;
     final ota = st.ota;
 
-    final connColor = switch (st.isConnected ? ConnState.connected : st.conn) {
-      ConnState.connected => st.demoMode ? AppColors.cyan : AppColors.online,
-      ConnState.connecting => AppColors.amber,
-      ConnState.disconnected => AppColors.offline,
-    };
-    final connLabel = st.demoMode
-        ? s.demoMode
-        : switch (st.conn) {
-            ConnState.connected => s.connected,
-            ConnState.connecting => s.connecting,
-            ConnState.disconnected => s.disconnected,
-          };
-
+    final connColor = st.demoMode
+        ? AppColors.cyan
+        : st.canControl
+        ? AppColors.online
+        : st.conn == ConnState.disconnected
+        ? AppColors.offline
+        : AppColors.amber;
+    final connLabel = st.linkLabel;
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
       children: [
@@ -84,15 +79,18 @@ class _DeviceScreenState extends State<DeviceScreen> {
                         fontFamily: 'monospace',
                       ),
                     ),
-                    if (st.statusLog.isNotEmpty) ...[
+                    if (st.statusLog.isNotEmpty ||
+                        (st.isConnected && !st.canControl)) ...[
                       const SizedBox(height: 4),
                       Text(
-                        st.statusLog,
+                        st.isConnected && !st.canControl
+                            ? st.controlHint
+                            : st.statusLog,
                         style: const TextStyle(
                           color: AppColors.cyan,
                           fontSize: 11,
                         ),
-                        maxLines: 1,
+                        maxLines: 3,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ],
@@ -279,7 +277,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     onTap: () => st.onNavigateTab?.call(1),
                   ),
                 )
-              else if (st.isConnected)
+              else if (st.canControl && st.synced)
                 Row(
                   children: [
                     Expanded(
@@ -643,7 +641,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
           ),
           const SizedBox(height: 12),
         ],
-        if (st.isConnected && !st.testBoard) ...[
+        if (st.canControl && st.synced && !st.testBoard) ...[
           // 固件 OTA 升级
           _Card(
             child: Column(

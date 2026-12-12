@@ -253,7 +253,7 @@ class CampScreen extends StatelessWidget {
                           ),
                         ),
                         TextButton(
-                          onPressed: state.isConnected && state.instrument.supported &&
+                          onPressed: state.canControl && state.instrument.supported &&
                               !state.instrument.busy && tel.hasAttitude ? () {
                             HapticFeedback.selectionClick();
                             state.calibrateImu();

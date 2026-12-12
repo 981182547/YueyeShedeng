@@ -256,6 +256,11 @@ class S {
   String get bleNoneFound => zh ? '未找到附近设备' : 'No devices found';
   String bleFoundN(int n) => zh ? '找到 $n 个设备' : 'Found $n device(s)';
   String bleConnectingTo(String name) => zh ? '正在连接 $name…' : 'Connecting to $name…';
+  String get syncPairing => zh ? '正在同步设备，如弹出蓝牙配对请求，请点配对' : 'Syncing. Accept the Bluetooth pairing request if prompted.';
+  String get syncTimeout => zh ? '未收到设备状态，请确认系统蓝牙配对后重连' : 'No reports. Confirm Bluetooth pairing and reconnect.';
+  String get syncing => zh ? '同步中' : 'Syncing';
+  String get verifying => zh ? '待验证' : 'Verifying';
+  String get controlsReady => zh ? '可控制' : 'Ready';
   String get bleConnected => zh ? '蓝牙已连接' : 'Bluetooth connected';
   String get bleTimeout => zh ? '连接超时，请重试' : 'Connection timed out';
   String bleConnectFailed(Object e) => zh ? '连接失败: $e' : 'Connect failed: $e';

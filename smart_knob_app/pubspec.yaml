@@ -2,7 +2,7 @@ name: smart_knob_app
 description: "车载智能语音旋钮 2.0 配套应用"
 publish_to: 'none'
 
-version: 1.1.0+7
+version: 1.1.1+8
 
 environment:
   sdk: ^3.13.0

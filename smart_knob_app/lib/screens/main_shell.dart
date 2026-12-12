@@ -104,18 +104,12 @@ class _MainShellState extends State<MainShell> {
         const deviceTabIdx = 4;
         final bleDot = st.demoMode
             ? AppColors.cyan
-            : switch (st.conn) {
-                ConnState.connected => AppColors.online,
-                ConnState.connecting => AppColors.amber,
-                ConnState.disconnected => AppColors.offline,
-              };
-        final bleText = st.demoMode
-            ? s.demoMode
-            : switch (st.conn) {
-                ConnState.connected => s.connected,
-                ConnState.connecting => s.connecting,
-                ConnState.disconnected => s.disconnected,
-              };
+            : st.canControl
+            ? AppColors.online
+            : st.conn == ConnState.disconnected
+            ? AppColors.offline
+            : AppColors.amber;
+        final bleText = st.linkLabel;
 
         return Scaffold(
           appBar: AppBar(

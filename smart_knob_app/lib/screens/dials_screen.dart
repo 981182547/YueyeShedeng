@@ -98,7 +98,7 @@ class DialsScreen extends StatelessWidget {
                 height: 52,
                 width: double.infinity,
                 child: FilledButton(
-                  onPressed: pending || applied || !st.isConnected
+                  onPressed: pending || applied || !st.canControl
                       ? null
                       : () => st.pushDialToKnob(dial.id),
                   style: FilledButton.styleFrom(
@@ -134,6 +134,8 @@ class DialsScreen extends StatelessWidget {
                               ? (zh ? '圆屏已显示' : 'Applied')
                               : !st.isConnected
                               ? (zh ? '连接设备后应用' : 'Connect to apply')
+                              : !st.canControl
+                              ? st.linkLabel
                               : s.dialPushBtn,
                           style: const TextStyle(
                             fontSize: 16,
@@ -291,9 +293,11 @@ class _LevelPanel extends StatelessWidget {
     final s = st.s;
     final t = st.telemetry;
     final inst = st.instrument;
-    final ready = st.isConnected && inst.supported && t.hasAttitude;
+    final ready = st.canControl && inst.supported && t.hasAttitude;
     final message = !st.isConnected
         ? (st.zh ? '请先连接圆屏' : 'Connect the device first')
+        : !st.canControl
+        ? st.controlHint
         : !inst.supported
         ? (st.zh
               ? '等待设备支持，OJoy 需升级至 0.5.0 或以上'
@@ -404,8 +408,10 @@ class _AdjustmentState extends State<_Adjustment> {
     final c = widget.channel;
     final min = c == 1 ? 5.0 : 0.0;
     final current = inst.value(c);
-    final enabled = st.isConnected && current != null;
-    final v = enabled ? (drag ?? current.toDouble()) : min;
+    final enabled = st.canControl && current != null;
+    final v = current == null
+        ? min
+        : (enabled ? drag : null) ?? current.toDouble();
     return Column(
       children: [
         const SizedBox(height: 14),
@@ -417,7 +423,7 @@ class _AdjustmentState extends State<_Adjustment> {
             if (inst.pending(c))
               const Icon(Icons.sync, size: 16, color: AppColors.textLo),
             Text(
-              enabled ? '${v.round()}%' : '--',
+              current != null ? '${v.round()}%' : '--',
               style: const TextStyle(
                 color: AppColors.cyan,
                 fontWeight: FontWeight.w700,
@@ -436,7 +442,7 @@ class _AdjustmentState extends State<_Adjustment> {
           onChangeEnd: enabled
               ? (x) {
                   setState(() => drag = null);
-                  if (st.isConnected) {
+                  if (st.canControl) {
                     inst.adjust(c, x.round(), demo: st.demoMode);
                   }
                 }

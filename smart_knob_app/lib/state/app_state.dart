@@ -102,6 +102,40 @@ class AppState extends ChangeNotifier {
 
   /// 是否显示第 5 个「露营」Tab（硬件自动探测到车尾盒 或 用户手动开启）。
   bool testBoard = false;
+  bool _accessGranted = true;
+  bool _requiresNewPhone = false;
+  bool get waitingForStatus =>
+      !demoMode &&
+      isConnected &&
+      (ble?.notifyReady != true || ble?.waitingForStatus == true);
+  bool get canControl =>
+      demoMode || (isConnected && !waitingForStatus && _accessGranted);
+  String get linkLabel => demoMode
+      ? s.demoMode
+      : switch (conn) {
+          ConnState.disconnected => s.disconnected,
+          ConnState.connecting => s.connecting,
+          ConnState.connected =>
+            waitingForStatus
+                ? s.syncing
+                : !_accessGranted
+                ? s.verifying
+                : s.controlsReady,
+        };
+  String get controlHint => !isConnected
+      ? s.dialConnectFirst
+      : waitingForStatus
+      ? (statusLog == s.syncTimeout ? s.syncTimeout : s.syncPairing)
+      : _requiresNewPhone
+      ? s.allowNewPhoneHint
+      : (zh ? '正在验证本机，请稍候' : 'Verifying this phone…');
+
+  bool _requireControl() {
+    if (canControl) return true;
+    _toast(controlHint);
+    return false;
+  }
+
   bool get hasCampModule =>
       !testBoard && (campModuleDetected || campModuleManual);
   bool get vehicleOptions =>
@@ -109,7 +143,9 @@ class AppState extends ChangeNotifier {
   int defaultLightMode = GroupAct.white;
   bool _browsing = false;
   late final instrument = Instrument(
-    write: (bytes) => ble!.send(Uint8List.fromList(bytes), reportErrors: true),
+    write: (bytes) => canControl
+        ? ble!.send(Uint8List.fromList(bytes), reportErrors: true)
+        : Future<void>.error(StateError('Device is not ready')),
     changed: notifyListeners,
     feedback: (key) => _toast(s.levelMessage(key)),
   );
@@ -117,6 +153,10 @@ class AppState extends ChangeNotifier {
     instrument.reset(demo: demo);
     _browsing = false;
     testBoard = false;
+    _accessGranted = true;
+    _requiresNewPhone = false;
+    _bindingChallenge = null;
+    _lastBindAttempt = DateTime.fromMillisecondsSinceEpoch(0);
     defaultLightMode = GroupAct.white;
     _brightnessLock?.cancel();
     _brightnessLock = null;
@@ -447,7 +487,9 @@ class AppState extends ChangeNotifier {
         ).convert(utf8.encode('local|$did|$nonce|$_clientId')).toString();
         await ble?.send(
           Protocol.jsonFrame(0x3d, {'client_id': _clientId, 'proof': proof}),
+          reportErrors: true,
         );
+        if (_disposed || peripheral != ble?.deviceId || !isConnected) return;
         _localNonce = nonce;
       }
       final renew = BindingPolicy.needsVerification(
@@ -459,6 +501,7 @@ class AppState extends ChangeNotifier {
         pairingOpen: raw['pairing_open'] == true,
       );
       if (raw['activated'] == true &&
+          (raw['pairing_open'] == true || raw['local_authorized'] == true) &&
           renew &&
           !_bindingInFlight &&
           _bindingChallenge == null &&
@@ -604,7 +647,10 @@ class AppState extends ChangeNotifier {
         if (event['event'] == 'binding_proof') {
           unawaited(_completeBinding(event));
         }
+        if (kind == 'local_ready' || kind == 'bound') _accessGranted = true;
         if (event['event'] == 'pairing_required') {
+          _accessGranted = false;
+          _requiresNewPhone = true;
           _toast(s.allowNewPhoneHint);
         } else if (event['event'] == 'error') {
           if (text == null) return;
@@ -619,6 +665,17 @@ class AppState extends ChangeNotifier {
     if (op == Protocol.opTelemetry) {
       try {
         final raw = jsonDecode(utf8.decode(payload));
+        if (raw is Map && raw['auth_version'] == 1) {
+          _accessGranted =
+              raw['local_authorized'] == true || raw['pairing_open'] == true;
+          if (_accessGranted) {
+            _requiresNewPhone = false;
+          } else if (_credentialDevice == raw['did'] &&
+              _bleKey.isEmpty &&
+              !_identityBusy) {
+            _requiresNewPhone = true;
+          }
+        }
         final did = raw is Map ? raw['did'] : null;
         if (did is String &&
             RegExp(r'^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$').hasMatch(did)) {
@@ -865,7 +922,7 @@ class AppState extends ChangeNotifier {
 
   // ---- 灯光操作 ----
   void setLightMode(int act) {
-    if (!instrument.supported) return;
+    if (!instrument.supported || act < 1 || act > 4) return;
     var groups = 0;
     for (final g in kGroups) {
       if (isGroupLit(g.id)) groups |= 1 << g.id;
@@ -874,6 +931,7 @@ class AppState extends ChangeNotifier {
   }
 
   void applyGroups(int groups, int act) {
+    if (!_requireControl()) return;
     if (act >= 1 && act <= 4) defaultLightMode = act;
     party = false;
     for (var g = 0; g < kGroupCount; g++) {
@@ -905,6 +963,7 @@ class AppState extends ChangeNotifier {
   void applySection(Section sec, int act) => applyGroups(sec.groups, act);
 
   void toggleParty() {
+    if (!_requireControl()) return;
     party = !party;
     notifyListeners();
     if (!demoMode) ble?.send(Protocol.party(party));
@@ -922,6 +981,7 @@ class AppState extends ChangeNotifier {
   }
 
   void toggleCh(int ch) {
+    if (!_requireControl()) return;
     final on = !isChOn(ch);
     _setMask(on ? (chMask | (1 << ch)) : (chMask & ~(1 << ch)));
     flashMask &= ~(1 << (ch ~/ 4));
@@ -931,6 +991,7 @@ class AppState extends ChangeNotifier {
   }
 
   void setChMask(int mask) {
+    if (!_requireControl()) return;
     _setMask(mask);
     flashMask = dimMask = 0;
     notifyListeners();
@@ -964,6 +1025,7 @@ class AppState extends ChangeNotifier {
   Timer? _brightnessLock;
   DateTime _lastBrightSend = DateTime.fromMillisecondsSinceEpoch(0);
   void setBrightness(int duty, {bool commit = false}) {
+    if (!_requireControl()) return;
     final v = duty.clamp(0, 100);
     if (!demoMode && isConnected) {
       _brightnessPending = v;
@@ -1004,6 +1066,7 @@ class AppState extends ChangeNotifier {
   }
 
   void calibrateImu() {
+    if (!_requireControl()) return;
     if (demoMode) {
       telemetry = telemetry.copyWith(rollDeg: 0.0, pitchDeg: 0.0);
       instrument.result = 'demo';
@@ -1035,6 +1098,7 @@ class AppState extends ChangeNotifier {
       _toast(s.dialConnectFirst);
       return;
     }
+    if (!_requireControl()) return;
     selectedDialId = id;
     _browsing = !demoMode;
     if (demoMode) {
@@ -1062,6 +1126,7 @@ class AppState extends ChangeNotifier {
 
   // ---- Wi-Fi 配网 ----
   void _rememberHotspot(String ssid) {
+    if (savedHotspots.isNotEmpty && savedHotspots.first == ssid) return;
     final next = [
       ssid,
       ...savedHotspots.where((e) => e != ssid),
@@ -1100,7 +1165,7 @@ class AppState extends ChangeNotifier {
     }
     await ble?.send(Protocol.wifiScan());
     Future<void>.delayed(const Duration(seconds: 8), () {
-      if (wifiScanning) {
+      if (!_disposed && wifiScanning) {
         wifiScanning = false;
         notifyListeners();
       }
@@ -1108,6 +1173,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> connectWifi(String ssid, String password) async {
+    if (!_requireControl()) return;
     wifiStatus = WifiStatus(state: WifiConnState.connecting, ssid: ssid);
     notifyListeners();
     if (demoMode) {
@@ -1123,8 +1189,17 @@ class AppState extends ChangeNotifier {
       _toast(zh ? '旋钮已连上 $ssid' : 'Knob connected to $ssid');
       return;
     }
-    _rememberHotspot(ssid);
-    await ble?.send(Protocol.wifiConnect(ssid, password));
+    try {
+      await ble!.send(Protocol.wifiConnect(ssid, password), reportErrors: true);
+    } catch (_) {
+      if (_disposed) return;
+      wifiStatus = const WifiStatus();
+      _toast(
+        zh ? '配网发送失败，请重新连接设备' : 'Could not send Wi-Fi settings. Reconnect.',
+      );
+      notifyListeners();
+      return;
+    }
     _toast(zh ? '已下发 Wi-Fi 凭证到旋钮…' : 'Wi-Fi credentials sent…');
   }
 
