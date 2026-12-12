@@ -44,10 +44,12 @@ async def _voice_chat(req: VoiceChatRequest, *, hardware: bool) -> VoiceChatResp
     camp_flag = bool(ctx_camp) if isinstance(ctx_camp, bool) else None
 
     with get_conn() as conn:
-        row = ensure_device(conn, req.device_id, has_camp_module=camp_flag)
+        # A voice snapshot describes this turn. It must not rewrite the kit
+        # selected through the device binding / modules endpoints.
+        row = ensure_device(conn, req.device_id)
         assert_quota_available(row)
         history = load_recent_messages(conn, req.device_id)
-        has_camp = bool(row["has_camp_module"]) or bool(camp_flag)
+        has_camp = bool(row["has_camp_module"]) and camp_flag is not False
 
         mem_zh = row["memory_zh"]
         mem_en = row["memory_en"]
@@ -69,7 +71,13 @@ async def _voice_chat(req: VoiceChatRequest, *, hardware: bool) -> VoiceChatResp
             hardware=hardware,
         )
 
-        if row["memory_enabled"]:
+        # An in-flight model call may have yielded to a different client.
+        # Recheck and charge in a single short transaction, never past a limit.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        current = ensure_device(conn, req.device_id)
+        assert_quota_available(current)
+        if current["memory_enabled"] and row["memory_enabled"]:
             append_turn(conn, req.device_id, req.text, reply)
         updated = consume_one_quota(conn, req.device_id)
 

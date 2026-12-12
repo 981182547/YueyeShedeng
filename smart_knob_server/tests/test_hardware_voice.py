@@ -215,6 +215,12 @@ class FastCommandTests(unittest.IsolatedAsyncioTestCase):
                         {"brightness": 60, "ch_mask": 4096}, hardware=hardware)
                 for phrase, mask, act in (
                     ("麻烦你把车顶那个灯开一下吧", 8, 1), ("顶登开一下", 8, 1),
+                    ("车顶灯换成白光模式", 8, 1), ("八号灯开白光", 128, 1),
+                    ("顶灯打开黄光", 8, 3), ("关一下左边的", 128, 0), ("把前杠上的灯打开", 1, 1),
+                    ("开上排灯条", 16, 1), ("关下排灯条", 32, 0),
+                    ("打开第四组灯", 8, 1), ("帮我打开一下中网灯", 16, 1),
+                    ("把灯都打开", 255, 1), ("开个顶灯", 8, 1),
+                    ("开一下A柱内侧灯", 2, 1), ("顶灯换黄光", 8, 3),
                     ("帮我把车顶上的灯打开一下", 8, 1), ("顶灯开下", 8, 1),
                     ("请打开车顶摄灯", 8, 1), ("打开四号灯", 8, 1),
                     ("把4号灯换成黄光", 8, 3), ("关一下左边的灯", 128, 0),
@@ -227,12 +233,25 @@ class FastCommandTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await speak("灯光暗一点"))[1][0].duty, 45)
                 self.assertEqual((await speak("亮度调到百分之五十"))[1][0].duty, 50)
                 self.assertIn("开启", (await speak("顶灯开了没"))[0])
+                self.assertEqual((await speak("把灯换成黄光"))[1][0].groups, 8)
+                self.assertFalse((await speak("把前面的灯打开"))[1])
+                self.assertFalse((await speak("左边"))[1])
+                self.assertEqual((await speak("内侧"))[1][0].groups, 16)
+                self.assertFalse((await speak("左边"))[1])
+                self.assertEqual((await speak("关闭"))[1][0].groups, 128)
+                self.assertFalse((await speak("打开"))[1])
                 self.assertFalse((await speak("不要打开顶灯"))[1])
                 self.assertFalse((await speak("打开九号灯"))[1])
                 self.assertFalse((await speak("打开车顶尾灯"))[1])
                 for phrase, base, act in (("开顶灯", 3, 3), ("开顶灯白光", 3, 1), ("开顶灯", 4, 1)):
                     result = await ai_agent.run_voice_agent(conn, device, [], phrase, False, {"mode": base})
                     self.assertEqual(result[1][0].act, act)
+                self.assertFalse((await speak("开侧灯"))[1])
+                self.assertEqual((await speak("亮度调到一半"))[1][0].duty, 50)
+                self.assertIn("60%", (await speak("现在亮度多少？"))[0])
+                self.assertFalse((await speak("侧灯换黄光"))[1])
+                self.assertEqual((await speak("两边"))[1][0].act, 3)
+                self.assertEqual((await speak("把它切成白光"))[1][0].groups, 192)
                 self.assertFalse((await speak("开侧灯"))[1])
                 self.assertFalse((await speak("左边", False))[1])
                 self.assertEqual((await speak("右边"))[1][0].groups, 64)
@@ -241,6 +260,46 @@ class FastCommandTests(unittest.IsolatedAsyncioTestCase):
                 with patch("app.services.light_language.time.time", return_value=1e11):
                     self.assertFalse((await speak("左边"))[1])
                 llm.assert_not_awaited()
+
+    async def test_slow_model_does_not_block_light_commands_or_overdraw_quota(self):
+        from app.routers import voice
+        from app.schemas import VoiceChatRequest
+
+        async def slow_model(**kwargs):
+            # An immediate write on a separate connection must succeed while
+            # the model is running. Only one reply may use the last turn.
+            with database.get_conn() as other:
+                other.execute("PRAGMA busy_timeout=0")
+                other.execute("BEGIN IMMEDIATE")
+            fast = await voice.hardware_voice_chat(VoiceChatRequest(
+                device_id="RACE", text="打开顶灯", context={"has_camp_module": False}))
+            self.assertEqual(fast.actions[0].groups, 8)
+            return "你好", []
+
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(database, "settings", replace(database.settings, db_path=temp+"/test.db", firmware_dir=temp+"/fw")), \
+             patch.object(ai_agent, "settings", replace(ai_agent.settings, llm_api_key="test-only")), \
+             patch.object(ai_agent, "_call_llm", new=slow_model):
+            database.init_db()
+            with database.get_conn() as conn:
+                database.ensure_device(conn, "RACE", has_camp_module=True)
+                conn.execute("UPDATE devices SET today_limit=1")
+            with self.assertRaises(hw.HTTPException) as denied:
+                await voice.voice_chat(VoiceChatRequest(device_id="RACE", text="记住叫我小王"))
+            self.assertEqual(denied.exception.status_code, 429)
+            with database.get_conn() as conn:
+                row = database.ensure_device(conn, "RACE")
+                self.assertEqual((row["today_used"], row["has_camp_module"]), (1, 1))
+
+    async def test_model_cannot_invent_strobe_party_or_conditional_actions(self):
+        row = {"role_id": "pro", "memory_enabled": False}
+        for phrase, action in (("打开顶灯和左侧灯", VoiceAction(type="group_set", groups=8, act=4)),
+                               ("打开顶灯和左侧灯", VoiceAction(type="party", on=True)),
+                               ("如果下雨就打开顶灯", VoiceAction(type="group_set", groups=8, act=1))):
+            with patch.object(ai_agent, "settings", replace(ai_agent.settings, llm_api_key="test-only")), \
+                 patch.object(ai_agent, "_call_llm", new=AsyncMock(return_value=("好的", [action]))):
+                result = await ai_agent.run_voice_agent(None, row, [], phrase, False, {})
+                self.assertEqual(result[1], [], phrase)
 
     async def test_phone_fallback_never_turns_a_mention_into_a_command(self):
         row = {"role_id": "pro", "memory_enabled": False}

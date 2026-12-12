@@ -385,6 +385,10 @@ async def run_voice_agent(
         )
         if hardware:
             prompt += "\n这是硬件语音对话，请立即给出简短口语回复，最多两句，不输出思考过程。"
+        # Persist the short-lived dialogue state before yielding. Holding a
+        # SQLite writer during network I/O blocks unrelated fast commands.
+        if conn is not None and conn.in_transaction:
+            conn.commit()
         try:
             reply, actions = await _call_llm(
                 system_prompt=prompt,
@@ -394,9 +398,13 @@ async def run_voice_agent(
                 hardware=hardware,
             )
             if actions and (
-                re.search(r"[不未莫勿禁否别吗呢么没？?]|取消|如果|假如|要是|当.+时|有没有|多少|哪些|告诉我|查询|看看|"
+                any(a.type == "group_set" and a.act == 4 for a in actions)
+                and not re.search(r"爆闪|频闪|strobe|flash", user_text, re.I)
+                or any(a.type == "party" for a in actions)
+                and not re.search(r"娱乐|派对|party", user_text, re.I)
+                or re.search(r"[不未莫勿禁否别吗呢么没？?]|取消|如果|假如|要是|当.+时|有没有|多少|哪些|告诉我|查询|看看|"
                           r"\b(?:not|never|don['’]?t|if|is|are|what|which|why|how)\b", user_text, re.I)
-                or re.search(r"等会|之后|之前|明天|一会儿|稍后|定时|或者|还是|(?<![左右内外两])侧灯", user_text)
+                or re.search(r"等会|之后|之前|以后|明天|一会|稍后|定时|或者|还是|万一|已经|打开过|关闭过|(?<![左右内外两])侧灯", user_text)
                 or not re.search(r"打开|关掉|关闭|开启|开灯|关灯|全开|全关|切换|换成|设为|设置|调|亮一点|暗一点|"
                                  r"点亮|熄灭|只留|展开|收回|启动|停止|退出|\b(?:turn|switch|dim|set|enable|disable)\b", user_text, re.I)
             ):
