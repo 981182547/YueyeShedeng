@@ -122,6 +122,70 @@ void main() {
   int requestId() =>
       ByteData.sublistView(Uint8List.fromList(ble.writes.last)).getUint32(4);
 
+  test('pairing on 0.5.2 allows setup without granting controls', () {
+    telemetry({
+      'auth_version': 1,
+      'sync': 2,
+      'pairing_open': true,
+      'local_authorized': false,
+    });
+    expect(state.canProvision, isTrue);
+    expect(state.canControl, isFalse);
+    state.togglePower();
+    expect(ble.writes, isEmpty);
+    telemetry({
+      'auth_version': 1,
+      'sync': 2,
+      'local_authorized': true,
+      'chg': true,
+      'bat': 43,
+    });
+    expect(state.canControl, isTrue);
+    expect(state.telemetry.charging, isTrue);
+  });
+
+  test(
+    'finishing and cancelling voice do not leave a stale playback stage',
+    () {
+      voice('listening', '', turn: 3);
+      state.pushDialToKnob(2);
+      expect(ble.writes, isEmpty);
+      voice('reply', '已打开', turn: 3);
+      voice('processing', '正在播放', turn: 3);
+      voice('finished', '', turn: 3);
+      expect(state.voiceProcessingText, isEmpty);
+      expect(state.lastVoiceReply, '已打开');
+      voice('listening', '', turn: 4);
+      voice('finished', '', turn: 3);
+      expect(state.voiceActive, isTrue);
+      voice('cancelled', '', turn: 5);
+      expect(state.voiceActive, isFalse);
+      state.pushDialToKnob(2);
+      expect(ble.writes.last[1], Protocol.opSetDial);
+    },
+  );
+
+  test('forget network waits for matching device receipt', () async {
+    telemetry({'auth_version': 1, 'sync': 2, 'local_authorized': true});
+    state.onDeviceMessage(
+      Protocol.opWifiState,
+      utf8.encode('{"st":2,"s":"home"}'),
+    );
+    final pending = state.forgetDeviceWifi('home');
+    final req =
+        jsonDecode(utf8.decode(ble.writes.last.sublist(4)))['req'] as int;
+    void reply(int id) => state.onDeviceMessage(
+      Protocol.opVoiceEvent,
+      utf8.encode(jsonEncode({'event': 'wifi_forgot', 'req': id, 'ok': true})),
+    );
+    reply(req + 1);
+    expect(state.wifiStatus.ssid, 'home');
+    reply(req);
+    await pending;
+    expect(state.wifiStatus.ssid, isEmpty);
+    expect(state.savedHotspots, isEmpty);
+  });
+
   test('encrypted status and owner verification precede local controls', () {
     ble.waitingForStatus = true;
     expect(state.linkLabel, state.s.syncing);

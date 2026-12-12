@@ -200,8 +200,71 @@ class FastCommandTests(unittest.IsolatedAsyncioTestCase):
              patch.object(ai_agent, '_call_llm', new=AsyncMock(side_effect=TimeoutError)):
             with self.assertRaises(hw.HTTPException) as caught:
                 await ai_agent.run_voice_agent(None, {'role_id': 'pro', 'memory_enabled': False}, [],
-                    '不要打开顶灯', False, {}, hardware=True)
+                    '如果以后要去山里，顶灯怎么选', False, {}, hardware=True)
             self.assertEqual(caught.exception.status_code, 504)
+
+    async def test_spoken_commands_are_local_and_clarification_is_scoped(self):
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(database, "settings", replace(database.settings, db_path=temp+"/test.db", firmware_dir=temp+"/fw")), \
+             patch.object(ai_agent, "_call_llm", new_callable=AsyncMock) as llm:
+            database.init_db()
+            with database.get_conn() as conn:
+                device = database.ensure_device(conn, "SPEECH-TEST")
+                async def speak(text, hardware=True):
+                    return await ai_agent.run_voice_agent(conn, device, [], text, False,
+                        {"brightness": 60, "ch_mask": 4096}, hardware=hardware)
+                for phrase, mask, act in (
+                    ("麻烦你把车顶那个灯开一下吧", 8, 1), ("顶登开一下", 8, 1),
+                    ("帮我把车顶上的灯打开一下", 8, 1), ("顶灯开下", 8, 1),
+                    ("请打开车顶摄灯", 8, 1), ("打开四号灯", 8, 1),
+                    ("把4号灯换成黄光", 8, 3), ("关一下左边的灯", 128, 0),
+                    ("把右边那个灯关掉", 64, 0), ("打开前杠内测灯", 16, 1),
+                    ("帮我开一下八号日行", 128, 2), ("A柱侧位灯打开", 4, 1),
+                ):
+                    result = await speak(phrase)
+                    self.assertEqual(len(result[1]), 1, phrase)
+                    self.assertEqual((result[1][0].groups, result[1][0].act), (mask, act))
+                self.assertEqual((await speak("灯光暗一点"))[1][0].duty, 45)
+                self.assertEqual((await speak("亮度调到百分之五十"))[1][0].duty, 50)
+                self.assertIn("开启", (await speak("顶灯开了没"))[0])
+                self.assertFalse((await speak("不要打开顶灯"))[1])
+                self.assertFalse((await speak("打开九号灯"))[1])
+                self.assertFalse((await speak("打开车顶尾灯"))[1])
+                for phrase, base, act in (("开顶灯", 3, 3), ("开顶灯白光", 3, 1), ("开顶灯", 4, 1)):
+                    result = await ai_agent.run_voice_agent(conn, device, [], phrase, False, {"mode": base})
+                    self.assertEqual(result[1][0].act, act)
+                self.assertFalse((await speak("开侧灯"))[1])
+                self.assertFalse((await speak("左边", False))[1])
+                self.assertEqual((await speak("右边"))[1][0].groups, 64)
+                self.assertFalse((await speak("右边"))[1])
+                await speak("开侧灯")
+                with patch("app.services.light_language.time.time", return_value=1e11):
+                    self.assertFalse((await speak("左边"))[1])
+                llm.assert_not_awaited()
+
+    async def test_phone_fallback_never_turns_a_mention_into_a_command(self):
+        row = {"role_id": "pro", "memory_enabled": False}
+        with patch.object(ai_agent, "settings", replace(ai_agent.settings, llm_api_key="test-only")), \
+             patch.object(ai_agent, "_call_llm", new=AsyncMock(side_effect=TimeoutError)):
+            for text in ("不要打开顶灯", "顶灯亮着吗", "娱乐模式是什么", "别全关", "打开顶灯和左侧灯"):
+                _, actions, _ = await ai_agent.run_voice_agent(None, row, [], text, False, {})
+                self.assertEqual(actions, [], text)
+
+    async def test_unavailable_readings_and_actual_pose(self):
+        row = {"role_id": "pro", "memory_enabled": False}
+        with patch.object(ai_agent, "_call_llm", new_callable=AsyncMock) as llm:
+            for hardware in (True, False):
+                for text in ("现在侧倾多少", "圆屏电量", "电瓶电压"):
+                    answer, actions, _ = await ai_agent.run_voice_agent(
+                        None, row, [], text, False, {"battery_v": None, "roll": None}, hardware=hardware)
+                    self.assertIn("无法读取", answer)
+                    self.assertFalse(actions)
+                state = {"roll": 7.4, "pitch": -2.0, "battery_pct": 37, "ch_mask": 4096}
+                self.assertIn("顶灯白光", ai_agent._state_lines(state))
+                for text, value in (("当前俯仰多少度", "-2.0°"), ("电量还剩多少", "37%")):
+                    result = await ai_agent.run_voice_agent(None, row, [], text, False, state, hardware=hardware)
+                    self.assertIn(value, result[0])
+            llm.assert_not_awaited()
 
     async def test_billing_failure_has_actionable_message_without_fallback_actions(self):
         response = httpx.Response(400, json={'error': {'code': 'Arrearage'}},

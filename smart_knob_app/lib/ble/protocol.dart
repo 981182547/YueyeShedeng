@@ -28,6 +28,8 @@ class Protocol {
   static const opBright = 0x14; // [duty 0~100]
   static const opQuery = 0x15; // []
   static const opGroupSet = 0x16; // [groups, act]
+  static const opApplyActions = 0x18;
+  static const opForgetWifi = 0x3e;
   static const opParty = 0x17; // [on]
 
   // ---- 旋钮扩展指令（App -> 设备） ----
@@ -139,11 +141,13 @@ class Protocol {
     required String roleId,
     required String toneId,
     required bool longTermMemory,
+    int? request,
   }) => jsonFrame(opSetAiConfig, {
     'enabled': enabled,
     'role': roleId,
     'tone': toneId,
     'memory': longTermMemory,
+    'req': ?request,
   });
 }
 

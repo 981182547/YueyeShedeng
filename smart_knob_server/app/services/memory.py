@@ -110,6 +110,7 @@ def update_long_term_memory(
 def clear_device_memory(conn: sqlite3.Connection, device_id: str) -> None:
     now = datetime.now().isoformat(timespec="seconds")
     conn.execute("DELETE FROM chat_messages WHERE device_id = ?", (device_id,))
+    conn.execute("DELETE FROM light_context WHERE device_id = ?", (device_id,))
     conn.execute(
         "UPDATE devices SET memory_zh = '', memory_en = '', updated_at = ? WHERE device_id = ?",
         (now, device_id),

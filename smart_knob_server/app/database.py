@@ -54,6 +54,15 @@ CREATE TABLE IF NOT EXISTS devices (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS light_context (
+    device_id TEXT NOT NULL REFERENCES devices(device_id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    mask INTEGER NOT NULL,
+    pending INTEGER,
+    expires INTEGER NOT NULL,
+    PRIMARY KEY (device_id, source)
+);
+
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id TEXT NOT NULL,

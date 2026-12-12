@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 LV_FONT_DECLARE(sp_cn_20);
 LV_FONT_DECLARE(sp_cn_26);
@@ -111,7 +112,7 @@ void ProductUi::Open(UiPage page) {
 }
 lv_obj_t *ProductUi::Button(lv_obj_t *parent, int x, int y, int w, int h,
                             const char *text, uint32_t fill,
-                            std::function<void()> tap) {
+                            std::function<void()> tap, bool compact) {
   auto *o = Box(parent, x, y, w, h, fill, h / 2);
   lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_ext_click_area(o, 3);
@@ -119,7 +120,7 @@ lv_obj_t *ProductUi::Button(lv_obj_t *parent, int x, int y, int w, int h,
   lv_obj_set_style_bg_color(o, lv_color_hex(0x344A60), LV_STATE_PRESSED);
   lv_obj_set_style_border_color(o, lv_color_hex(line), 0);
   lv_obj_set_style_border_width(o, 1, 0);
-  auto *label = Text(o, 0, 0, w - 4, text, white, &sp_cn_26);
+  auto *label = Text(o, 0, 0, w - 4, text, white, compact ? &sp_cn_20 : &sp_cn_26);
   lv_obj_center(label);
   Callback(o, LV_EVENT_CLICKED, std::move(tap));
   return o;
@@ -144,6 +145,8 @@ void ProductUi::Build() {
 
   conversation_ = conversation_transcript_ = conversation_reply_ =
       conversation_heading_ = nullptr;
+  party_label_ = nullptr;
+  for (auto &o : channel_buttons_) o = nullptr;
   for (auto &o : group_buttons_)
     o = nullptr;
   for (auto &o : group_labels_)
@@ -166,6 +169,10 @@ void ProductUi::Build() {
     BuildSettings();
   else if (page_ == UiPage::Modes)
     BuildModes();
+  else if (page_ == UiPage::Channels)
+    BuildChannels();
+  else if (page_ == UiPage::Batch)
+    BuildBatch();
   else if (page_ == UiPage::Level)
     BuildLevel();
   else
@@ -369,6 +376,7 @@ void ProductUi::PaintConversation() {
                   LV_ALIGN_OUT_BOTTOM_MID, 0, 9);
 }
 void ProductUi::BuildLights() {
+  Text(root_, 113, 26, 254, "长按灯组可分路控制", muted);
   for (int tab = 0; tab < 2; ++tab) {
     auto *b =
         Button(root_, 99 + tab * 146, 60, 136, 72, tab ? "辅助灯" : "主灯",
@@ -386,17 +394,22 @@ void ProductUi::BuildLights() {
     const int i = n + (auxiliary_ ? 4 : 0);
     auto *b =
         Button(root_, 51 + (n % 2) * 194, 145 + (n / 2) * 99, 184, 89,
-               groups[i], panel, [this, i] { Send(UiAction::GroupToggle, i); });
+               groups[i], panel, [] {});
+    Callback(b, LV_EVENT_SHORT_CLICKED, [this, i] { Send(UiAction::GroupToggle, i); });
+    Callback(b, LV_EVENT_LONG_PRESSED, [this, i] {
+      selected_group_ = i;
+      Open(UiPage::Channels);
+    });
     group_buttons_[i] = b;
     lv_obj_set_style_radius(b, 25, 0);
     auto *label = lv_obj_get_child(b, 0);
     lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 10);
     group_labels_[i] = Text(b, 1, 49, 180, "", muted);
   }
-  auto *mode = Button(root_, 86, 350, 176, 76, "模式", 0x21415C,
+  auto *mode = Button(root_, 76, 349, 168, 72, "模式", 0x21415C,
                       [this] { Open(UiPage::Modes); });
   modes_label_ = lv_obj_get_child(mode, 0);
-  Button(root_, 272, 350, 122, 76, "表盘", panel,
+  Button(root_, 254, 349, 145, 72, "表盘", panel,
          [this] { Open(UiPage::Home); });
 }
 void ProductUi::BuildModes() {
@@ -410,7 +423,36 @@ void ProductUi::BuildModes() {
                                 Send(UiAction::Mode, a[i]);
                               });
   Slider(306, "白光", state_.brightness, UiAction::Brightness);
+  Button(root_, 91, 361, 144, 72, "更多控制", panel,
+         [this] { Open(UiPage::Batch); }, true);
+  Button(root_, 245, 361, 144, 72, "返回灯光", panel,
+         [this] { Open(UiPage::Lights); }, true);
+}
+void ProductUi::BuildChannels() {
+  Text(root_, 103, 48, 274, groups[selected_group_], white, &sp_cn_26);
+  Text(root_, 76, 85, 328, "分路开关 · 可组合点亮", muted);
+  const char *labels[] = {"白光", "日行", "黄光"};
+  for (int i = 0; i < 3; ++i)
+    channel_buttons_[i] = Button(root_, 90, 123 + 77 * i, 300, 68, labels[i], panel,
+        [this, i] { Send(UiAction::Channel, selected_group_ * 4 + i); }, true);
   Return(UiPage::Lights, "返回灯光");
+}
+void ProductUi::BuildBatch() {
+  Text(root_, 105, 44, 270, "灯组快捷操作", white);
+  const char *labels[] = {"主灯开", "主灯关", "辅助灯开", "辅助灯关", "主灯微亮", "全车关闭"};
+  const int masks[] = {15, 15, 240, 240, 15, 255};
+  for (int i = 0; i < 6; ++i) {
+    const int mask = masks[i];
+    Button(root_, 64 + (i % 2) * 181, 89 + (i / 2) * 74, 171, 65,
+        labels[i], panel, [this, i, mask] {
+          Send(UiAction::Batch, (mask << 8) | (i % 2 ? 0 : i == 4 ? 5 : state_.color));
+        }, true);
+  }
+  auto *party = Button(root_, 87, 314, 306, 62, "", 0x21415C,
+      [this] { Send(UiAction::Party); }, true);
+  party_label_ = lv_obj_get_child(party, 0);
+  Button(root_, 142, 386, 196, 60, "返回灯光", panel,
+      [this] { Open(UiPage::Lights); }, true);
 }
 lv_obj_t *ProductUi::Slider(int y, const char *text, int value,
                             UiAction action) {
@@ -520,8 +562,9 @@ void ProductUi::Paint() {
   }
   if (status_) {
     std::snprintf(text, sizeof(text), "%s  ·  %s",
-                  state_.ble ? "手机已连" : "手机未连",
-                  state_.voice  ? "语音在线"
+                  !state_.ble ? "手机未连" : state_.authorized ? "手机已连" : "待验证",
+                  !state_.ai_enabled ? "语音已关闭"
+                  : state_.voice  ? "语音在线"
                   : state_.wifi ? "云端连接中"
                                 : "等待配网");
     Label(status_, text);
@@ -584,6 +627,7 @@ void ProductUi::Paint() {
       else
         std::snprintf(text, sizeof(text), "%s  ·  电量 %s", lamp, battery);
     }
+    if (state_.charging) std::snprintf(text + std::strlen(text), sizeof(text) - std::strlen(text), "  ·  充电中");
     Label(secondary_, text);
   }
   for (int i = 0; i < 23; ++i)
@@ -600,6 +644,7 @@ void ProductUi::Paint() {
         "正在处理，请稍候", "正在播报", "语音暂不可用"};
     const bool listening = voice_held_ || state_.phase == 2;
     const char *s = listening               ? status[2]
+                    : !state_.ai_enabled ? "语音已关闭，请在手机开启"
                     : !state_.factory_ready ? "设备等待出厂登记"
                     : !state_.wifi          ? "请先连接 Wi-Fi"
                     : !state_.voice         ? "正在连接语音服务"
@@ -620,10 +665,24 @@ void ProductUi::Paint() {
     const int level = std::clamp(state_.mic / 30, 0, 100);
     lv_bar_set_value(meter_, listening ? level : 0, LV_ANIM_OFF);
   }
+  if (party_label_) Label(party_label_, state_.party ? "退出娱乐模式" : "开启娱乐模式");
+  if (channel_buttons_[0]) {
+    const char *names[] = {"白光", "日行", "黄光"};
+    for (int i = 0; i < 3; ++i) {
+      const bool on = !state_.party && (state_.mask & (uint32_t(1) << (selected_group_ * 4 + i)));
+      std::snprintf(text, sizeof(text), "%s     %s", names[i], on ? "已开" : "已关");
+      Label(lv_obj_get_child(channel_buttons_[i], 0), text);
+      lv_obj_set_style_bg_color(channel_buttons_[i], lv_color_hex(on ? 0x205777 : panel), 0);
+    }
+  }
+  if (slider_objects_[0]) {
+    if (state_.party) lv_obj_add_state(slider_objects_[0], LV_STATE_DISABLED);
+    else lv_obj_remove_state(slider_objects_[0], LV_STATE_DISABLED);
+  }
   const int acts[] = {1, 3, 2, 4};
   for (int i = 0; i < 4; ++i)
     if (mode_buttons_[i]) {
-      const bool active = state_.color == acts[i];
+      const bool active = !state_.party && state_.color == acts[i];
       lv_obj_set_style_bg_color(mode_buttons_[i],
                                 lv_color_hex(active ? 0x28546A : panel), 0);
       lv_obj_set_style_border_color(mode_buttons_[i],
@@ -635,7 +694,7 @@ void ProductUi::Paint() {
     const char *modes[] = {"白光", "白光", "日行", "黄光", "爆闪"};
     std::snprintf(text, sizeof(text), "%s %d%%",
                   modes[std::clamp(state_.color, 1, 4)], state_.brightness);
-    Label(modes_label_, text);
+    Label(modes_label_, state_.party ? "娱乐模式" : text);
   }
   for (int i = 0; i < 8; ++i)
     if (group_buttons_[i]) {

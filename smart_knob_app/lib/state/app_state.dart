@@ -101,6 +101,53 @@ class AppState extends ChangeNotifier {
   bool testBoard = false;
   bool _accessGranted = true;
   bool _requiresNewPhone = false;
+  bool _syncV2 = false, _pairingOpen = false;
+  bool get canProvision =>
+      canControl || (isConnected && !waitingForStatus && _pairingOpen);
+  bool get canForgetWifi =>
+      _syncV2 && canControl && wifiStatus.state == WifiConnState.connected;
+  bool _checkWifiAccess() => canProvision || _requireControl();
+  bool get aiConfigPending => _configPending;
+  bool aiConfigDiverged = false;
+  bool _voiceActive = false;
+  bool get voiceActive => _voiceActive;
+  int _lightRevision = 0;
+  int _nextReq = 1 + math.Random.secure().nextInt(0x3fffffff);
+  final _acks = <int, ({String kind, Completer<bool> result})>{};
+  String? _receiptId;
+  Completer<bool>? _receipt;
+  int? _configRequest;
+  bool? _cloudEnabled;
+  Timer? _voiceRefresh;
+
+  Future<bool> _sendConfirmed(
+    int op,
+    Map<String, Object?> payload,
+    String kind,
+  ) async {
+    final req = ++_nextReq;
+    final ack = Completer<bool>();
+    _acks[req] = (kind: kind, result: ack);
+    try {
+      final frame = Protocol.jsonFrame(op, {...payload, 'req': req});
+      if (frame.length > 2052) return false;
+      await ble!.send(frame, reportErrors: true);
+      return await ack.future.timeout(
+        const Duration(seconds: 4),
+        onTimeout: () => false,
+      );
+    } catch (_) {
+      return false;
+    } finally {
+      _acks.remove(req);
+    }
+  }
+
+  void _finishReceipt(bool ok) {
+    final ack = _receipt;
+    if (ack != null && !ack.isCompleted) ack.complete(ok);
+  }
+
   bool get waitingForStatus =>
       !demoMode &&
       isConnected &&
@@ -123,6 +170,10 @@ class AppState extends ChangeNotifier {
       ? s.dialConnectFirst
       : waitingForStatus
       ? (statusLog == s.syncTimeout ? s.syncTimeout : s.syncPairing)
+      : _pairingOpen && !_accessGranted
+      ? (zh
+            ? '可先设置 Wi-Fi，绑定后自动解锁控制'
+            : 'Set up Wi-Fi. Controls unlock after binding.')
       : _requiresNewPhone
       ? s.allowNewPhoneHint
       : (zh ? '正在验证本机，请稍候' : 'Verifying this phone…');
@@ -162,6 +213,18 @@ class AppState extends ChangeNotifier {
 
   void _cancelSession() {
     _session++;
+    _voiceRefresh?.cancel();
+    _finishReceipt(false);
+    _receipt = null;
+    _receiptId = null;
+    for (final entry in _acks.values) {
+      if (!entry.result.isCompleted) entry.result.complete(false);
+    }
+    _acks.clear();
+    _pairingOpen = _syncV2 = _voiceActive = aiConfigDiverged = false;
+    _configRequest = null;
+    _cloudEnabled = null;
+    _lightRevision++;
     _speechGeneration++;
     if (!_disposed &&
         (playingToneId != null || speakingReply || speechLoading)) {
@@ -566,20 +629,23 @@ class AppState extends ChangeNotifier {
           'client_id': _clientId,
           'peripheral': peripheral,
         };
-        await ble?.send(
-          Protocol.jsonFrame(0x3c, {...challenge, 'client_id': _clientId}),
-        );
         Future<void>.delayed(const Duration(seconds: 12), () {
           if (_bindingChallenge?['challenge_id'] == challenge['challenge_id']) {
             _bindingChallenge = null;
           }
         });
+        await ble!.send(
+          Protocol.jsonFrame(0x3c, {...challenge, 'client_id': _clientId}),
+          reportErrors: true,
+        );
       }
       if (api.authToken != null && raw['local_authorized'] == true) {
         if (!renew && !_quotaAttempted && !_bindingInFlight) {
           unawaited(refreshQuota(silent: true));
         }
-        cloudSetupStatus = hardwareVoiceOnline
+        cloudSetupStatus = !aiEnabled
+            ? (zh ? '已绑定 · 语音已关闭' : 'Bound · Voice disabled')
+            : hardwareVoiceOnline
             ? (zh ? '已绑定 · 语音在线' : 'Bound · Voice online')
             : (zh ? '已绑定 · 等待语音连接' : 'Bound · Voice connecting');
       }
@@ -618,9 +684,22 @@ class AppState extends ChangeNotifier {
       }
       await _loadBinding(did);
       if (!_current(session)) return;
-      await ble?.send(
+      final receipt = _receipt = Completer<bool>();
+      _receiptId = challenge['challenge_id'] as String;
+      await ble!.send(
         Protocol.jsonFrame(0x3c, {...challenge, 'receipt': result['receipt']}),
+        reportErrors: true,
       );
+      if (!await receipt.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => false,
+      )) {
+        if (_current(session)) {
+          _localNonce = '';
+          _toast(zh ? '圆屏未确认绑定，将自动重试' : 'Binding not confirmed. Retrying.');
+        }
+        return;
+      }
       if (!_current(session)) return;
       _localNonce = '';
       final account = await api.bindDevice(
@@ -636,6 +715,8 @@ class AppState extends ChangeNotifier {
       cloudSetupStatus = zh ? '绑定未完成，将自动重试' : 'Binding pending; retrying';
     } finally {
       _bindingInFlight = false;
+      _receipt = null;
+      _receiptId = null;
     }
     if (!_disposed) notifyListeners();
   }
@@ -661,7 +742,82 @@ class AppState extends ChangeNotifier {
         if (event is! Map<String, dynamic>) return;
         final text = _voiceEventText(event['text']);
         final kind = event['event'];
+        if (kind == 'light_ack' || kind == 'wifi_forgot') {
+          final ack = _acks[event['req']];
+          if (ack == null || ack.kind != kind || ack.result.isCompleted) return;
+          if (kind == 'light_ack' && event['ok'] == true) {
+            final mask = event['ch_mask'],
+                flash = event['flash_mask'],
+                dim = event['dim_mask'];
+            final duty = event['brightness'],
+                enabled = event['party'],
+                mode = event['mode'];
+            if (mask is! int ||
+                flash is! int ||
+                dim is! int ||
+                enabled is! bool ||
+                duty is! int ||
+                duty < 0 ||
+                duty > 100 ||
+                mode is! int ||
+                mode < 1 ||
+                mode > 4) {
+              ack.result.complete(false);
+              return;
+            }
+            chMask = mask & kChMaskAll;
+            flashMask = flash & kGroupsAll;
+            dimMask = dim & kGroupsAll;
+            brightness = duty;
+            party = enabled;
+            defaultLightMode = mode;
+            _brightnessPending = null;
+            _brightnessLock?.cancel();
+          }
+          ack.result.complete(event['ok'] == true);
+          notifyListeners();
+          return;
+        }
+        if (kind == 'bound' || kind == 'bind_failed') {
+          if (_syncV2 &&
+              kind == 'bound' &&
+              event['challenge_id'] != _receiptId) {
+            return;
+          }
+          _finishReceipt(kind == 'bound');
+        }
+        if (kind == 'level_busy' && event['req'] is int) {
+          instrument.rejectBusy(event['req'] as int);
+          return;
+        }
+        if (kind == 'dial_busy') {
+          if (pendingDialId != null) {
+            _dialTransfer.cancel();
+            _toast(zh ? '请在语音结束后切换表盘' : 'Wait for voice to finish.');
+            notifyListeners();
+          }
+          return;
+        }
+        if (kind == 'finished' || kind == 'cancelled' || kind == 'listening') {
+          final turn = event['turn'];
+          if (turn is! int || turn < (_hardwareVoiceTurn ?? 0)) return;
+          if (kind == 'listening') {
+            unawaited(stopSpeech());
+            _clearHardwareVoice();
+            _voiceActive = true;
+            voiceProcessingText = zh
+                ? '正在聆听，松手发送'
+                : 'Listening. Release to send.';
+          } else {
+            _voiceActive = false;
+            voiceProcessingText = '';
+          }
+          _hardwareVoiceTurn = turn;
+          notifyListeners();
+          return;
+        }
         if (kind == 'ai_saved' || kind == 'ai_save_failed') {
+          if (_syncV2 && event['req'] != _configRequest) return;
           final ack = _configAck;
           if (ack != null && !ack.isCompleted) ack.complete(kind == 'ai_saved');
           return;
@@ -718,6 +874,14 @@ class AppState extends ChangeNotifier {
           voiceProcessingText = '';
           voiceErrorText = '';
           lastVoiceReply = text;
+          _voiceRefresh?.cancel();
+          if (_hasQuota) {
+            _voiceRefresh = Timer(const Duration(milliseconds: 500), () {
+              if (canControl && !_configPending) {
+                unawaited(refreshQuota(silent: true));
+              }
+            });
+          }
           _toast(text);
         }
         if (event['event'] == 'binding_proof') {
@@ -731,6 +895,7 @@ class AppState extends ChangeNotifier {
         } else if (event['event'] == 'error') {
           if (text == null) return;
           voiceProcessingText = '';
+          _voiceActive = false;
           voiceErrorText = text.isEmpty ? s.voiceDeviceError : text;
           _toast(voiceErrorText);
         }
@@ -742,8 +907,19 @@ class AppState extends ChangeNotifier {
       try {
         final raw = jsonDecode(utf8.decode(payload));
         if (raw is Map && raw['auth_version'] == 1) {
+          _syncV2 = raw['sync'] == 2;
+          _pairingOpen = raw['pairing_open'] == true;
           _accessGranted =
-              raw['local_authorized'] == true || raw['pairing_open'] == true;
+              raw['local_authorized'] == true || (!_syncV2 && _pairingOpen);
+          final phase = raw['voice_phase'], turn = raw['turn'];
+          if (phase is int &&
+              turn is int &&
+              turn >= (_hardwareVoiceTurn ?? 0)) {
+            _voiceActive = phase >= 2 && phase <= 4;
+            if (!_voiceActive && _hardwareVoiceTurn != null) {
+              voiceProcessingText = '';
+            }
+          }
           if (_accessGranted) {
             _requiresNewPhone = false;
           } else if (_credentialDevice == raw['did'] &&
@@ -754,6 +930,9 @@ class AppState extends ChangeNotifier {
         }
         if (raw is Map && raw['ai_enabled'] is bool && !_configPending) {
           aiEnabled = raw['ai_enabled'] as bool;
+          if (_cloudEnabled != null && _cloudEnabled != aiEnabled) {
+            aiConfigDiverged = true;
+          }
         }
         final did = raw is Map ? raw['did'] : null;
         if (did is String &&
@@ -774,6 +953,14 @@ class AppState extends ChangeNotifier {
         if (versionMismatch) {
           notifyListeners();
           return;
+        }
+        if (synced &&
+            (chMask != (st.chMask & kChMaskAll) ||
+                flashMask != st.flashMask ||
+                dimMask != st.dimMask ||
+                party != st.party ||
+                brightness != st.brightness)) {
+          _lightRevision++;
         }
         chMask = st.chMask & kChMaskAll;
         flashMask = st.flashMask & kGroupsAll;
@@ -796,6 +983,7 @@ class AppState extends ChangeNotifier {
         if (t.instrument) instrument.supported = true;
         hardwareVoiceOnline = t.voiceOnline ?? hardwareVoiceOnline;
         if (t.mode != null && t.mode! >= 1 && t.mode! <= 4) {
+          if (defaultLightMode != t.mode!) _lightRevision++;
           defaultLightMode = t.mode!;
         }
         if (t.dialId != null && (!_browsing || selectedDialId == t.dialId)) {
@@ -1031,16 +1219,34 @@ class AppState extends ChangeNotifier {
       }
     }
     notifyListeners();
-    if (!demoMode) ble?.send(Protocol.groupSet(groups, act));
+    _writeLight(Protocol.groupSet(groups, act));
   }
 
   void applySection(Section sec, int act) => applyGroups(sec.groups, act);
+
+  void _writeLight(Uint8List frame) {
+    if (demoMode) return;
+    final session = _session;
+    _lightRevision++;
+    unawaited(
+      ble!.send(frame, reportErrors: true).catchError((_) {
+        if (!_current(session)) return;
+        _brightnessPending = null;
+        _brightnessLock?.cancel();
+        _toast(
+          zh ? '控灯发送失败，正在读取圆屏状态' : 'Write failed. Refreshing from device.',
+        );
+        ble?.send(Protocol.query());
+        notifyListeners();
+      }),
+    );
+  }
 
   void toggleParty() {
     if (!_requireControl()) return;
     party = !party;
     notifyListeners();
-    if (!demoMode) ble?.send(Protocol.party(party));
+    _writeLight(Protocol.party(party));
   }
 
   void _setMask(int mask) {
@@ -1061,7 +1267,7 @@ class AppState extends ChangeNotifier {
     flashMask &= ~(1 << (ch ~/ 4));
     dimMask &= ~(1 << (ch ~/ 4));
     notifyListeners();
-    if (!demoMode) ble?.send(Protocol.channel(ch, on));
+    _writeLight(Protocol.channel(ch, on));
   }
 
   void setChMask(int mask) {
@@ -1069,7 +1275,7 @@ class AppState extends ChangeNotifier {
     _setMask(mask);
     flashMask = dimMask = 0;
     notifyListeners();
-    if (!demoMode) ble?.send(Protocol.chMask(chMask));
+    _writeLight(Protocol.chMask(chMask));
   }
 
   void allOn() => setChMask(kChMaskAll);
@@ -1117,7 +1323,7 @@ class AppState extends ChangeNotifier {
     if (!demoMode &&
         (commit || now.difference(_lastBrightSend).inMilliseconds >= 120)) {
       _lastBrightSend = now;
-      ble?.send(Protocol.brightness(brightness));
+      _writeLight(Protocol.brightness(brightness));
     }
   }
 
@@ -1165,6 +1371,10 @@ class AppState extends ChangeNotifier {
   void pushDialToKnob(int id) {
     if (_disposed || !kDialThemes.any((d) => d.id == id)) return;
     if (pendingDialId != null) return;
+    if (_voiceActive) {
+      _toast(zh ? '请在语音结束后切换表盘' : 'Wait for voice to finish.');
+      return;
+    }
     if (!demoMode &&
         (!isConnected ||
             ble?.isConnected != true ||
@@ -1215,8 +1425,28 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> forgetDeviceWifi(String ssid) async {
+    if (!canForgetWifi || ssid.isEmpty || wifiStatus.ssid != ssid) return;
+    final session = _session;
+    final ok = await _sendConfirmed(Protocol.opForgetWifi, {
+      'ssid': ssid,
+    }, 'wifi_forgot');
+    if (!_current(session)) return;
+    if (ok) {
+      if (wifiStatus.ssid == ssid) wifiStatus = const WifiStatus();
+      removeSavedHotspot(ssid);
+    }
+    _toast(
+      ok
+          ? (zh ? '圆屏已忘记此网络' : 'Network forgotten on device.')
+          : (zh ? '未收到忘记网络确认，请检查圆屏' : 'Device did not confirm. Check Wi-Fi.'),
+    );
+    ble?.send(Protocol.query());
+    notifyListeners();
+  }
+
   Future<void> triggerWifiScan() async {
-    if (wifiScanning || !_requireControl()) return;
+    if (wifiScanning || !_checkWifiAccess()) return;
     final scan = ++_scan;
     wifiScanning = true;
     notifyListeners();
@@ -1253,7 +1483,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> connectWifi(String ssid, String password) async {
-    if (!_requireControl()) return;
+    if (!_checkWifiAccess()) return;
     final session = _session;
     if (ssid.trim().isEmpty ||
         utf8.encode(ssid).length > 32 ||
@@ -1504,11 +1734,15 @@ class AppState extends ChangeNotifier {
   // ---- AI 语音配置 & 额度 ----
   void _applyAccount(AiQuota account) {
     _quotaAttempted = _hasQuota = true;
-    if (_configPending) {
+    if (_configPending || aiConfigDiverged) {
       aiQuota = account.copyWith(longTermMemory: aiQuota.longTermMemory);
       return;
     }
     aiQuota = account;
+    _cloudEnabled = account.aiEnabled;
+    if (_cloudEnabled != null && _cloudEnabled != aiEnabled) {
+      aiConfigDiverged = true;
+    }
     _savedMemory = account.longTermMemory;
     if (kAiRoles.any((role) => role.id == account.roleId)) {
       aiRoleId = _savedRole = account.roleId!;
@@ -1594,6 +1828,7 @@ class AppState extends ChangeNotifier {
     final tone = aiToneId;
     final memory = aiQuota.longTermMemory;
     final ack = _configAck = Completer<bool>();
+    _configRequest = ++_nextReq;
     bool applied = false;
     bool syncedCloud = false;
     try {
@@ -1606,6 +1841,7 @@ class AppState extends ChangeNotifier {
           roleId: role,
           toneId: tone,
           longTermMemory: memory,
+          request: _configRequest,
         ),
         reportErrors: true,
       );
@@ -1627,6 +1863,8 @@ class AppState extends ChangeNotifier {
         longTermMemory: memory,
       );
       if (_current(session)) {
+        _cloudEnabled = enabled;
+        aiConfigDiverged = false;
         _savedMemory = memory;
         _savedRole = role;
         _savedTone = tone;
@@ -1641,9 +1879,12 @@ class AppState extends ChangeNotifier {
         if (syncedCloud) {
           _toast(s.aiSyncDone);
         } else {
-          aiRoleId = _savedRole;
-          aiToneId = _savedTone;
-          aiQuota = aiQuota.copyWith(longTermMemory: _savedMemory);
+          aiConfigDiverged = true;
+          if (!applied) {
+            aiRoleId = _savedRole;
+            aiToneId = _savedTone;
+            aiQuota = aiQuota.copyWith(longTermMemory: _savedMemory);
+          }
           _toast(
             applied
                 ? (zh
@@ -1651,7 +1892,7 @@ class AppState extends ChangeNotifier {
                       : 'Saved on device. Retry cloud sync.')
                 : (zh ? '圆屏未确认保存，请重试' : 'Device did not confirm. Try again.'),
           );
-          unawaited(refreshQuota(silent: true));
+          if (!applied) unawaited(refreshQuota(silent: true));
         }
         notifyListeners();
       }
@@ -1732,6 +1973,10 @@ class AppState extends ChangeNotifier {
 
   /// 模拟一条自然语言语音控灯并联动真实灯光状态 + 额度扣减。
   void runShortcut(String phrase, VoidCallback lightAction, String reply) {
+    if (!aiEnabled) {
+      _toast(zh ? '请先开启 AI 语音' : 'Enable AI voice first.');
+      return;
+    }
     if (!demoMode) {
       unawaited(sendVoiceText(phrase.replaceAll(RegExp('[“”]'), '')));
       return;
@@ -1754,6 +1999,19 @@ class AppState extends ChangeNotifier {
     final session = _session;
     final text = rawText.trim();
     if (text.isEmpty || voiceBusy || !_requireControl()) return;
+    if (!aiEnabled || _configPending || aiConfigDiverged || _voiceActive) {
+      _toast(
+        !aiEnabled
+            ? (zh ? '请先开启 AI 语音' : 'Enable AI voice first.')
+            : _voiceActive
+            ? (zh ? '请等待圆屏语音结束' : 'Wait for device voice to finish.')
+            : (zh ? '请先完成语音设置同步' : 'Sync voice settings first.'),
+      );
+      return;
+    }
+    final lightsAtStart = _lightRevision;
+    final configAtStart = _configRevision;
+    final turnAtStart = _hardwareVoiceTurn;
     unawaited(stopSpeech());
     voiceProcessingText = '';
     voiceErrorText = '';
@@ -1814,22 +2072,30 @@ class AppState extends ChangeNotifier {
         text: text,
         context: {
           'battery_v': telemetry.vehicleVolts,
+          'battery_pct': telemetry.batteryPct,
+          'test_board': testBoard,
+          if (synced) ...{
+            'ch_mask': chMask,
+            'mode': defaultLightMode,
+            'flash_mask': flashMask,
+            'dim_mask': dimMask,
+            'party': party,
+          },
           'roll': telemetry.rollDeg,
           'pitch': telemetry.pitchDeg,
           'brightness': brightness,
           'has_camp_module': hasCampModule,
-          'parked': camp.parked,
+          if (hasCampModule) 'parked': camp.parked,
           'lang': zh ? 'zh' : 'en',
         },
       );
       if (!_current(session) || !canControl) return;
-      lastVoiceReply = (res['reply'] as String?) ?? '';
-      final actions = res['actions'];
-      if (actions is List) {
-        for (final item in actions) {
-          if (item is Map<String, dynamic>) _executeServerAction(item);
-        }
+      if (turnAtStart != _hardwareVoiceTurn ||
+          !aiEnabled ||
+          configAtStart != _configRevision) {
+        return;
       }
+      final actions = res['actions'];
       aiQuota = aiQuota.copyWith(
         todayUsed: (res['today_used'] as num?)?.toInt(),
         todayLimit: (res['today_limit'] as num?)?.toInt(),
@@ -1838,6 +2104,38 @@ class AppState extends ChangeNotifier {
         memorySummaryZh: (res['memory_zh'] as String?),
         memorySummaryEn: (res['memory_en'] as String?),
       );
+      if (actions is List && actions.isNotEmpty) {
+        final lights = actions
+            .where((a) => a is Map && a['type'] != 'open_camp_tab')
+            .toList();
+        if (lights.isNotEmpty && _syncV2) {
+          final ok =
+              lightsAtStart == _lightRevision &&
+              await _sendConfirmed(Protocol.opApplyActions, {
+                'actions': lights,
+              }, 'light_ack');
+          if (!_current(session) ||
+              turnAtStart != _hardwareVoiceTurn ||
+              configAtStart != _configRevision) {
+            return;
+          }
+          if (!ok) {
+            voiceErrorText = zh
+                ? '未确认执行，已重新查询圆屏状态'
+                : 'Unconfirmed. Refreshing device state.';
+            _toast(voiceErrorText);
+            ble?.send(Protocol.query());
+            return;
+          }
+        }
+        for (final item in actions) {
+          if (item is Map<String, dynamic> &&
+              (!_syncV2 || item['type'] == 'open_camp_tab')) {
+            _executeServerAction(item);
+          }
+        }
+      }
+      lastVoiceReply = (res['reply'] as String?) ?? '';
       if (lastVoiceReply.isNotEmpty) _toast(lastVoiceReply);
       if (autoSpeak && lastVoiceReply.isNotEmpty) {
         unawaited(_speak(toneId: aiToneId, text: lastVoiceReply));

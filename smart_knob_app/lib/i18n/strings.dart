@@ -136,6 +136,7 @@ class S {
     'timeout' => zh ? '未收到调平结果，请检查连接后重试' : 'No response. Check the connection.',
     'failed' => zh ? '调平指令发送失败，请重试' : 'Could not send. Retry.',
     'disconnected' => zh ? '连接中断，无法确认调平结果' : 'Disconnected before confirmation',
+    'busy' => zh ? '圆屏正在调平，请等本次完成' : 'Calibration in progress on device.',
     'adjustment' => zh ? '未收到设置确认，已显示设备最新值' : 'No confirmation. Showing last device value.',
     'demo' => zh ? '模拟归零，未写入设备' : 'Simulated level only',
     _ => zh ? '请停在水平地面，固定设备，归零时保持静止约 2 秒。' : 'Park on level ground. Mount the device and keep still for two seconds.',
@@ -220,7 +221,7 @@ class S {
   String get wifiConnecting => zh ? '连接中…' : 'Connecting…';
   String get wifiAuthFail => zh ? '密码错误' : 'Auth failed';
   String get wifiDisconnected => zh ? '未配网' : 'Not configured';
-  String get savedHotspots => zh ? '已记忆热点' : 'Saved hotspots';
+  String get savedHotspots => zh ? '手机最近使用的热点' : 'Recent networks on this phone';
   String get enterWifiPwd => zh ? '输入 Wi-Fi 密码' : 'Enter Wi-Fi password';
   String get otaCardTitle => zh ? '固件 OTA 在线升级' : 'Firmware OTA Update';
   String get checkUpdate => zh ? '检查更新' : 'Check Update';

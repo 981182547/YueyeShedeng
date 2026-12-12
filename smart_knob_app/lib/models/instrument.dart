@@ -95,6 +95,10 @@ class Instrument {
     );
   }
 
+  void rejectBusy(int request) {
+    if (_request == request) _complete('busy');
+  }
+
   void _complete(String outcome) {
     _levelTimeout?.cancel();
     _request = null;

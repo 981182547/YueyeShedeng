@@ -497,9 +497,11 @@ class AiQuota {
   final String memorySummaryZh;
   final String memorySummaryEn;
 
+  final bool? aiEnabled;
   final String? roleId;
   final String? toneId;
   const AiQuota({
+    this.aiEnabled,
     this.roleId,
     this.toneId,
     this.planNameZh = '等待同步',
@@ -541,6 +543,7 @@ class AiQuota {
     String? memorySummaryEn,
   }) =>
       AiQuota(
+        aiEnabled: aiEnabled,
         roleId: roleId,
         toneId: toneId,
         planNameZh: planNameZh ?? this.planNameZh,

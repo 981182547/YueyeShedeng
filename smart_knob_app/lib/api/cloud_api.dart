@@ -88,6 +88,7 @@ class CloudApi {
 
   AiQuota _account(Map<String, dynamic> d) {
     return AiQuota(
+      aiEnabled: d['ai_enabled'] as bool?,
       roleId: d['role_id'] as String?,
       toneId: d['tone_id'] as String?,
       planNameZh: (d['plan_name_zh'] as String?) ?? '基础套餐',

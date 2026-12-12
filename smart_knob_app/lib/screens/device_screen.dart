@@ -78,6 +78,14 @@ class _DeviceScreenState extends State<DeviceScreen> {
                         fontFamily: 'monospace',
                       ),
                     ),
+                    if (st.isConnected && st.testBoard)
+                      Text(
+                        '${tel.knobFw}  ·  ${st.cloudSetupStatus}',
+                        style: const TextStyle(
+                          color: AppColors.textLo,
+                          fontSize: 11,
+                        ),
+                      ),
                     if (st.statusLog.isNotEmpty ||
                         (st.isConnected && !st.canControl)) ...[
                       const SizedBox(height: 4),
@@ -414,6 +422,45 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     ],
                   ),
                 ),
+                if (st.canForgetWifi)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.wifi_off_rounded, size: 17),
+                      label: Text(zh ? '让圆屏忘记此网络' : 'Forget on device'),
+                      onPressed: () async {
+                        final device = st.boundDeviceId;
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: Text(
+                              zh ? '忘记当前网络？' : 'Forget this network?',
+                            ),
+                            content: Text(
+                              zh
+                                  ? '圆屏将断开 ${wifi.ssid} 并删除保存的密码。重新配网前，云端语音不可用。'
+                                  : 'Disconnect ${wifi.ssid} and remove its password. Voice will be offline until Wi-Fi is set up again.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: Text(zh ? '取消' : 'Cancel'),
+                              ),
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: Text(zh ? '确认忘记' : 'Forget'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (mounted &&
+                            ok == true &&
+                            device == st.boundDeviceId) {
+                          await st.forgetDeviceWifi(wifi.ssid);
+                        }
+                      },
+                    ),
+                  ),
                 const SizedBox(height: 10),
               ],
               Row(

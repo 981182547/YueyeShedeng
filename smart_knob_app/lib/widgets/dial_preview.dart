@@ -28,12 +28,18 @@ class DialPreview extends StatelessWidget {
     final d = dial.id;
     final battery = t.batteryPct == null ? '--' : '${t.batteryPct}%';
     final brightness = state.synced ? '${state.brightness}%' : '--';
-    final voice = state.hardwareVoiceOnline
+    final voice = !state.aiEnabled
+        ? '语音已关闭'
+        : state.hardwareVoiceOnline
         ? '语音在线'
         : state.wifiStatus.state == WifiConnState.connected
         ? '云端连接中'
         : '等待配网';
-    final phone = state.isConnected ? '手机已连' : '手机未连';
+    final phone = !state.isConnected
+        ? '手机未连'
+        : state.canControl
+        ? '手机已连'
+        : '待验证';
     final lamp = !state.synced
         ? '亮灯 -- / 8'
         : state.party
@@ -99,7 +105,7 @@ class DialPreview extends StatelessWidget {
                   ),
                 label(115, '$phone  ·  $voice'),
                 label(173, value, primary: true),
-                label(277, detail),
+                label(277, t.charging ? '$detail  ·  充电中' : detail),
               ],
             ),
           ),

@@ -6,12 +6,15 @@
 #include <string>
 
 namespace spotlight {
-enum class UiPage { Home, Voice, Lights, Modes, Settings, Pairing, Level };
+enum class UiPage { Home, Voice, Lights, Modes, Settings, Pairing, Level, Channels, Batch };
 enum class UiAction {
   VoiceStart,
   VoiceStop,
   CancelVoice,
   GroupToggle,
+  Channel,
+  Party,
+  Batch,
   Mode,
   Brightness,
   Dial,
@@ -27,6 +30,7 @@ struct UiState {
   uint8_t flash = 0, dim = 0;
   bool party = false, pose_valid = false, has_reference = false, settings_ok = true;
   LevelStatus level_status = LevelStatus::Ready;
+  bool charging = false, authorized = false, ai_enabled = true;
   bool wifi = false, ble = false, activated = false, voice = false;
   bool factory_ready = false, bound = false, pairing = false;
   float roll = 0, pitch = 0;
@@ -50,6 +54,10 @@ private:
   void BuildVoice();
   void BuildLights();
   void BuildModes();
+  void BuildChannels();
+  void BuildBatch();
+  int selected_group_ = 0;
+  lv_obj_t *channel_buttons_[3]{}, *party_label_ = nullptr;
   void BuildLevel();
   void BuildSettings();
   void BuildPairing();
@@ -61,7 +69,7 @@ private:
 
   void Paint();
   lv_obj_t *Button(lv_obj_t *parent, int x, int y, int w, int h,
-                   const char *text, uint32_t fill, std::function<void()> tap);
+                   const char *text, uint32_t fill, std::function<void()> tap, bool compact = false);
   lv_obj_t *Slider(int y, const char *text, int value, UiAction action);
   void Send(UiAction action, int value = 0);
   void StopVoice();

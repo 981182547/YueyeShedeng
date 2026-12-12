@@ -52,10 +52,11 @@ std::atomic<int> applied_screen{-1}, applied_volume{-1};
 std::atomic<bool> instrument_dirty{true};
 std::atomic<uint32_t> level_request{0};
 constexpr uint32_t kLocalLevel = 0xffffffffu;
-void RequestLevel(uint32_t id) {
+bool RequestLevel(uint32_t id) {
   uint32_t empty = 0;
-  if (level_request.compare_exchange_strong(empty, id))
-    instrument_dirty = true;
+  if (!level_request.compare_exchange_strong(empty, id)) return false;
+  instrument_dirty = true;
+  return true;
 }
 std::atomic<bool> settings_dirty{false}, settings_ok{true};
 std::atomic<bool> light_dirty{true}, wifi_dirty{true};
@@ -63,6 +64,8 @@ std::atomic<bool> wifi_configured{false}, scanning{false};
 esp_netif_t *station = nullptr;
 std::atomic<int> level{0};
 std::atomic<int> wifi_state{0};
+std::atomic<int64_t> wifi_trial_until{0};
+std::atomic<bool> charging{false};
 std::atomic<bool> ai_enabled{true};
 std::atomic<bool> activated{false}, factory_ready{false},
     local_authorized{false};
@@ -190,13 +193,20 @@ bool Save(const char *key, const std::string &value) {
   return ok;
 }
 bool SaveUiSettings() {
+  int brightness;
+  {
+    std::lock_guard<std::mutex> guard(state_mutex);
+    brightness = lights.brightness;
+  }
+  const int dial = displayed_dial.load();
+  if (dial < 0) return false;
   nvs_handle_t nvs;
   if (nvs_open("spotlight", NVS_READWRITE, &nvs) != ESP_OK)
     return false;
   const auto save = [&](const char *key, int value) {
     return nvs_set_str(nvs, key, std::to_string(value).c_str()) == ESP_OK;
   };
-  const bool ok = save("dial", requested_dial) && save("volume", audio.volume) &&
+  const bool ok = save("dial", dial) && save("white", brightness) && save("volume", audio.volume) &&
                   save("backlight", display_light) && save("mode", selected_mode) &&
                   nvs_commit(nvs) == ESP_OK;
   nvs_close(nvs);
@@ -217,18 +227,27 @@ std::string Load(const char *key, const char *fallback = "") {
   nvs_close(nvs);
   return result;
 }
+Instrument ReadInstrument();
+void AddPose(cJSON *out, const spotlight::Pose &pose);
 cJSON *Snapshot() {
   std::lock_guard<std::mutex> guard(state_mutex);
   auto *json = cJSON_CreateObject();
   cJSON_AddNumberToObject(json, "brightness", lights.brightness);
   cJSON_AddNumberToObject(json, "ch_mask", lights.mask);
+  cJSON_AddNumberToObject(json, "flash_mask", lights.flash);
+  cJSON_AddNumberToObject(json, "dim_mask", lights.dim);
+  cJSON_AddBoolToObject(json, "party", lights.party);
+  cJSON_AddNumberToObject(json, "mode", selected_mode.load());
+  const int pct = battery.load();
+  if (pct >= 0) cJSON_AddNumberToObject(json, "battery_pct", pct);
+  AddPose(json, ReadInstrument().pose);
   cJSON_AddBoolToObject(json, "has_camp_module", false);
   cJSON_AddBoolToObject(json, "test_board", true);
   cJSON_AddBoolToObject(json, "front_linked", false);
   return json;
 }
 bool Apply(cJSON *array) {
-  if (!cJSON_IsArray(array) || cJSON_GetArraySize(array) > 16)
+  if (!cJSON_IsArray(array) || cJSON_GetArraySize(array) < 1 || cJSON_GetArraySize(array) > 16)
     return false;
   std::lock_guard<std::mutex> guard(state_mutex);
   auto next = lights;
@@ -239,7 +258,7 @@ bool Apply(cJSON *array) {
     if (kind == "group_set") {
       const int groups = Number(action, "groups", -1),
                 act = Number(action, "act", -1);
-      if (groups < 0 || groups > 255 || act < 0 || act > 5)
+      if (groups < 1 || groups > 255 || act < 0 || act > 5)
         return false;
       next.Group(groups, act);
       if (act >= 1 && act <= 4)
@@ -252,10 +271,13 @@ bool Apply(cJSON *array) {
     } else if (kind == "all_off") {
       next.Group(255, 0);
     } else if (kind == "party") {
-      next.party = cJSON_IsTrue(cJSON_GetObjectItem(action, "on"));
+      auto *on = cJSON_GetObjectItem(action, "on");
+      if (!cJSON_IsBool(on)) return false;
+      next.party = cJSON_IsTrue(on);
     } else
       return false; // Never execute motor/unknown actions by voice.
   }
+  if (lights.brightness != next.brightness) settings_dirty = true;
   lights = next;
   if (mode) {
     selected_mode = mode;
@@ -282,7 +304,7 @@ void StartRecording(bool manual) {
   std::unique_lock<std::mutex> guard(voice_mutex);
   if (!ws_up || phase == Offline) {
     guard.unlock();
-    Event("error", "服务器未连接，请先在App保存Wi-Fi及服务器配置");
+    Event("error", "语音服务未连接，请检查 Wi-Fi");
     return;
   }
   if (spotlight::TalkRequest::Held(talk.Get()))
@@ -401,6 +423,7 @@ void SocketEvent(void *context, esp_event_base_t, int32_t id, void *event) {
       if (xQueueSend(playback, &pcm, pdMS_TO_TICKS(100)) != pdTRUE) {
         phase = Error;
         ending = true;
+        QueueControl(0xf8, {}, spotlight::TalkRequest::Generation(talk.Get()));
       }
     }
   }
@@ -494,7 +517,8 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
     bool ok = false;
     {
       std::lock_guard<std::mutex> guard(config_mutex);
-      if (ssid != reinterpret_cast<const char *>(ap.ssid)) return;
+      if (ssid.empty() || ssid != reinterpret_cast<const char *>(ap.ssid)) return;
+      wifi_trial_until = 0;
       nvs_handle_t nvs;
       if (nvs_open("spotlight", NVS_READWRITE, &nvs) == ESP_OK) {
         ok = nvs_set_str(nvs, "ssid", ssid.c_str()) == ESP_OK &&
@@ -504,6 +528,31 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
       }
     }
     if (!ok) Event("wifi_error", "网络已连接，但未能保存配网信息");
+    return;
+  }
+  if (op == 0xf8) {
+    NotifyEvent("error", "语音播放中断，请重试", epoch);
+    return;
+  }
+  if (op == 0xf7) {
+    Event("dial_busy");
+    return;
+  }
+  if (op == 0xf6) {
+    // This task serializes credential updates and rollback. Recheck after
+    // queueing so a newer trial or a successful DHCP lease wins.
+    const auto until = wifi_trial_until.load();
+    if (!until || esp_timer_get_time() < until || wifi_up) return;
+    wifi_trial_until = 0;
+    const auto saved = Load("ssid");
+    if (saved.empty()) return;
+    {
+      std::lock_guard<std::mutex> guard(config_mutex);
+      ssid = saved;
+      password = Load("password");
+    }
+    WifiConfig();
+    Event("wifi_error", "新网络连接失败，正在恢复上次可用的网络");
     return;
   }
   if (op == 0xf4) {
@@ -566,12 +615,20 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
           identity::Equal(
               receipt, identity::Sign(identity::Message("bound", device_id, id,
                                                         nonce, client)))) {
+        if (owner_id != client && !Save("owner", client)) {
+          Event("bind_failed");
+          cJSON_Delete(json);
+          return;
+        }
         owner_id = client;
-        Save("owner", owner_id);
         local_authorized = true;
         pairing_until = 0;
         pending_id.clear();
-        Event("bound");
+        report_dirty = true;
+        auto *ack = cJSON_CreateObject();
+        cJSON_AddStringToObject(ack, "event", "bound");
+        cJSON_AddStringToObject(ack, "challenge_id", id.c_str());
+        BleJson(0x3b, ack);
       }
     } else if (factory_ready && activated &&
                (now < pairing_until ||
@@ -612,14 +669,58 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
     cJSON_Delete(json);
     return;
   }
+  const bool provisioning = op == 0x32 && esp_timer_get_time() < pairing_until;
   if (op < 0xf0 && op != 0x15 && op != 0x30 && !local_authorized &&
-      esp_timer_get_time() >= pairing_until) {
+      !provisioning) {
     Event("pairing_required");
     cJSON_Delete(json);
     return;
   }
   if (op == 0xf0 && json) {
     HandleSocket(json, epoch);
+  } else if (op == 0x18 && json) {
+    const int req = Number(json, "req");
+    const bool ok = req > 0 && Apply(cJSON_GetObjectItem(json, "actions"));
+    auto *ack = Snapshot();
+    cJSON_AddStringToObject(ack, "event", "light_ack");
+    cJSON_AddNumberToObject(ack, "req", req);
+    cJSON_AddBoolToObject(ack, "ok", ok);
+    BleJson(0x3b, ack);
+  } else if (op == 0x3e && json) {
+    const auto network = String(json, "ssid");
+    bool ok = false;
+    {
+      std::lock_guard<std::mutex> guard(config_mutex);
+      nvs_handle_t nvs;
+      if (!network.empty() && network == ssid &&
+          nvs_open("spotlight", NVS_READWRITE, &nvs) == ESP_OK) {
+        const auto erase = [&](const char *key) {
+          const auto result = nvs_erase_key(nvs, key);
+          return result == ESP_OK || result == ESP_ERR_NVS_NOT_FOUND;
+        };
+        ok = erase("ssid") && erase("password") && nvs_commit(nvs) == ESP_OK;
+        nvs_close(nvs);
+        if (ok) {
+          wifi_trial_until = 0;
+          wifi_configured = false;
+          ssid.clear();
+          password.clear();
+        }
+      }
+    }
+    if (ok) {
+      esp_wifi_disconnect();
+      wifi_config_t empty{};
+      esp_wifi_set_config(WIFI_IF_STA, &empty);
+      wifi_up = false;
+      wifi_state = 0;
+      wifi_dirty = report_dirty = true;
+    }
+    auto *ack = cJSON_CreateObject();
+    cJSON_AddStringToObject(ack, "event", "wifi_forgot");
+    cJSON_AddBoolToObject(ack, "ok", ok);
+    cJSON_AddNumberToObject(ack, "req", Number(json, "req"));
+    BleJson(0x3b, ack);
   } else if (op == 0x3a) {
     Event("error", "服务入口由产品固件管理，无需填写口令");
   } else if (op == 0x32 && json) {
@@ -629,16 +730,22 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
         std::lock_guard<std::mutex> guard(config_mutex);
         ssid = network;
         password = key;
-
+        wifi_trial_until = esp_timer_get_time() + 20000000;
       }
       WifiConfig();
     } else {
       Event("wifi_error", "请检查热点名称和密码长度");
     }
   } else if (op == 0x39 && json) {
-    // App writes the same config to the shared cloud device ID.
-    if (!Save("ai_config", Encode(json))) {
-      Event("ai_save_failed");
+    auto *ack = cJSON_CreateObject();
+    const int revision = Number(json, "req");
+    cJSON_AddNumberToObject(ack, "req", revision);
+    cJSON_DeleteItemFromObject(json, "req");
+    const auto encoded = Encode(json);
+    if (!cJSON_IsBool(cJSON_GetObjectItem(json, "enabled")) ||
+        (Load("ai_config") != encoded && !Save("ai_config", encoded))) {
+      cJSON_AddStringToObject(ack, "event", "ai_save_failed");
+      BleJson(0x3b, ack);
       cJSON_Delete(json);
       return;
     }
@@ -649,13 +756,19 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
       xQueueReset(playback);
       ending = true;
     }
-    Event("ai_saved");
+    cJSON_AddStringToObject(ack, "event", "ai_saved");
+    BleJson(0x3b, ack);
     report_dirty = true;
   } else if (op == 0x37 && (data.empty() || data.size() == 4)) {
     uint32_t id = 0;
     for (auto byte : data)
       id = (id << 8) | byte;
-    RequestLevel(id ? id : kLocalLevel);
+    if (!RequestLevel(id ? id : kLocalLevel)) {
+      auto *busy = cJSON_CreateObject();
+      cJSON_AddStringToObject(busy, "event", "level_busy");
+      cJSON_AddNumberToObject(busy, "req", id);
+      BleJson(0x3b, busy);
+    }
   } else if (op == 0x22 && data.size() == 8 && !data[5] && data[6] >= 5 &&
              data[6] <= 100) {
     display_light = data[6];
@@ -667,8 +780,13 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
       audio.SetVolume(data[1]);
     settings_dirty = true;
   } else if (op == 0x34 && data.size() == 1 && data[0] < 6) {
+    const auto current = phase.load();
+    if (current == Listening || current == Thinking || current == Speaking) {
+      Event("dial_busy");
+      cJSON_Delete(json);
+      return;
+    }
     requested_dial = data[0];
-    settings_dirty = true;
     // telemetry.dial is changed by the UI task only after a successful flush.
   } else if (op == 0x15) {
     report_dirty = true;
@@ -700,9 +818,10 @@ void Handle(uint8_t op, const std::vector<uint8_t> &data, uint32_t epoch) {
       lights.party = false;
       lights.flash &= ~(1 << (data[0] / 4));
       lights.dim &= ~(1 << (data[0] / 4));
-    } else if (op == 0x14 && data.size() == 1 && data[0] <= 100)
+    } else if (op == 0x14 && data.size() == 1 && data[0] <= 100) {
       lights.brightness = data[0];
-    else if (op == 0x16 && data.size() == 2) {
+      settings_dirty = true;
+    } else if (op == 0x16 && data.size() == 2) {
       lights.Group(data[0], data[1]);
       if (data[1] >= 1 && data[1] <= 4) {
         selected_mode = data[1];
@@ -733,7 +852,10 @@ void NetworkTask(void *) {
   int64_t next_activation = 0, offline_since = 0, last_ping = 0;
   while (true) {
     if (!wifi_up) {
-      if (wifi_configured && !scanning && ++retry % 5 == 0)
+      const auto until = wifi_trial_until.load();
+      if (until && esp_timer_get_time() >= until)
+        Enqueue(0xf6, {});
+      else if (wifi_configured && !scanning && ++retry % 5 == 0)
         esp_wifi_connect();
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
@@ -850,6 +972,8 @@ void CaptureTask(void *) {
       xQueueReset(playback);
       ending = false;
       gpio_set_level(ojoy::kAmp, 0);
+      if (spotlight::TalkRequest::Cancelled(gesture))
+        NotifyEvent("cancelled", "", generation);
       if (!spotlight::TalkRequest::Held(gesture)) {
         std::lock_guard<std::mutex> guard(voice_mutex);
         if (talk.Get() == gesture && phase != Offline && phase != Error)
@@ -871,7 +995,7 @@ void CaptureTask(void *) {
         continue;
       }
       recording = true;
-      VoiceStatus(generation, Listening);
+      VoiceStatus(generation, Listening, "listening");
       started = esp_timer_get_time();
       sent_bytes = 0;
     }
@@ -934,17 +1058,28 @@ void PlaybackTask(void *) {
     if (xQueueReceive(playback, &pcm, pdMS_TO_TICKS(30)) == pdTRUE &&
         phase == Speaking) {
       gpio_set_level(ojoy::kAmp, 1);
-      if (audio.WritePcm(pcm.samples, pcm.bytes / 2) != ESP_OK) {
-        phase = Error;
+      const auto turn = spotlight::TalkRequest::Generation(talk.Get());
+      if (audio.WritePcm(pcm.samples, pcm.bytes / 2) != ESP_OK && talk.AcceptsTurn(turn)) {
         ending = true;
+        VoiceStatus(turn, Error, "error", "语音播放中断，请重试");
       }
     }
     if (ending && uxQueueMessagesWaiting(playback) == 0) {
+      const auto turn = spotlight::TalkRequest::Generation(talk.Get());
       vTaskDelay(pdMS_TO_TICKS(100));
-      gpio_set_level(ojoy::kAmp, 0);
-      if (phase == Speaking)
-        phase = Idle;
-      ending = false;
+      bool done = false;
+      {
+        std::lock_guard<std::mutex> guard(voice_mutex);
+        if (!ending || turn != spotlight::TalkRequest::Generation(talk.Get()) ||
+            uxQueueMessagesWaiting(playback) != 0) continue;
+        gpio_set_level(ojoy::kAmp, 0);
+        if (phase == Speaking && talk.AcceptsTurn(turn)) {
+          phase = Idle;
+          done = true;
+        }
+        ending = false;
+      }
+      if (done) NotifyEvent("finished", "", turn);
     }
   }
 }
@@ -1062,12 +1197,15 @@ void ReportLights() {
 void Report() {
   auto *telemetry = cJSON_CreateObject();
   cJSON_AddStringToObject(telemetry, "did", device_id.c_str());
-  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.1");
+  cJSON_AddStringToObject(telemetry, "kfw", "ojoy-touch-0.5.2");
   if (displayed_dial >= 0)
     cJSON_AddNumberToObject(telemetry, "dial", displayed_dial);
   cJSON_AddBoolToObject(telemetry, "flk", false);
   cJSON_AddNumberToObject(telemetry, "caps", 1);
   cJSON_AddBoolToObject(telemetry, "test", true);
+  cJSON_AddNumberToObject(telemetry, "sync", 2);
+  cJSON_AddNumberToObject(telemetry, "voice_phase", int(phase.load()));
+  cJSON_AddNumberToObject(telemetry, "turn", spotlight::TalkRequest::Generation(talk.Get()));
   cJSON_AddNumberToObject(telemetry, "mode", selected_mode);
   cJSON_AddNumberToObject(telemetry, "instrument", 1);
   cJSON_AddBoolToObject(telemetry, "voice_online", ws_up && phase != Offline && ai_enabled);
@@ -1098,6 +1236,12 @@ void Report() {
     battery = -1;
     cJSON_AddNullToObject(telemetry, "bat");
   }
+  // BQ27220 Current() is signed. External power with zero net current
+  // does not count as charging the battery.
+  uint8_t current[2]{};
+  charging = battery >= 0 && devices.Read(ojoy::kGaugeAddress, 0x0c, current, 2) &&
+             ojoy::SignedLe16(current) > 0;
+  cJSON_AddBoolToObject(telemetry, "chg", charging);
   BleJson(0x21, telemetry);
 }
 void ReportWifi() {
@@ -1180,9 +1324,17 @@ void TouchAction(spotlight::UiAction action, int value) {
     settings_dirty = true;
   } else {
     std::lock_guard<std::mutex> guard(state_mutex);
-    if (action == A::Brightness)
+    if (action == A::Brightness) {
+      if (lights.party) return;
       lights.brightness = std::clamp(value, 0, 100);
-    else if (action == A::Mode) {
+      settings_dirty = true;
+    } else if (action == A::Party) {
+      lights.party = !lights.party;
+    } else if (action == A::Batch) {
+      lights.Group((value >> 8) & 255, value & 255);
+    } else if (action == A::Channel && value >= 0 && value < 32 && value % 4 < 3) {
+      lights.ToggleChannel(value);
+    } else if (action == A::Mode) {
       selected_mode = value;
       uint8_t on = 0;
       for (int i = 0; i < 8; ++i)
@@ -1191,9 +1343,7 @@ void TouchAction(spotlight::UiAction action, int value) {
       lights.Group(on, value);
       settings_dirty = true;
     } else if (action == A::GroupToggle && value >= 0 && value < 8) {
-      lights.Group(1 << value, ((lights.mask >> (value * 4)) & 7)
-                                   ? 0
-                                   : selected_mode.load());
+      lights.Toggle(value, selected_mode.load());
     }
     light_dirty = true;
     if (action == A::Mode) report_dirty = true;
@@ -1218,6 +1368,7 @@ extern "C" void app_main() {
   display_light =
       std::clamp(std::atoi(Load("backlight", "80").c_str()), 5, 100);
   selected_mode = std::clamp(std::atoi(Load("mode", "1").c_str()), 1, 4);
+  lights.brightness = std::clamp(std::atoi(Load("white", "100").c_str()), 0, 100);
   audio.SetVolume(std::clamp(std::atoi(Load("volume", "45").c_str()), 0, 100));
   uint8_t mac[6];
   ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_STA));
@@ -1272,7 +1423,7 @@ extern "C" void app_main() {
   ui.Init(TouchAction);
 
   int64_t settings_due = 0, dial_retry = 0;
-  ESP_LOGI(TAG, "OJoy 0.5.1 imu=%d display=%d volume=%d", devices.imu_ok(),
+  ESP_LOGI(TAG, "OJoy 0.5.2 imu=%d display=%d volume=%d", devices.imu_ok(),
            display_light.load(), audio.volume.load());
   ESP_LOGI(TAG, "Touch UI ready for %s; no physical lamp or motor outputs",
            device_id.c_str());
@@ -1284,6 +1435,9 @@ extern "C" void app_main() {
     view.phase = phase.load();
     view.mic = level;
     view.battery = battery;
+    view.charging = charging;
+    view.ai_enabled = ai_enabled;
+    view.authorized = local_authorized;
     view.dial = requested_dial;
     view.volume = audio.volume;
     view.backlight = display_light;
@@ -1317,8 +1471,16 @@ extern "C" void app_main() {
       view.error = ui_error;
       view.processing = processing;
     }
-    if (view.dial != displayed_dial && now >= dial_retry)
-      ui.Open(spotlight::UiPage::Home);
+    if (view.dial != displayed_dial && now >= dial_retry) {
+      if (ui.page() == spotlight::UiPage::Voice && view.phase >= Listening &&
+          view.phase <= Speaking && displayed_dial >= 0) {
+        requested_dial = displayed_dial.load();
+        view.dial = displayed_dial;
+        Enqueue(0xf7, {});
+      } else {
+        ui.Open(spotlight::UiPage::Home);
+      }
+    }
     ui.Update(view);
     spotlight::UiTick();
     if (view.dial != displayed_dial && now >= dial_retry &&
@@ -1326,6 +1488,7 @@ extern "C" void app_main() {
         ui.built_page() == spotlight::UiPage::Home) {
       if (spotlight::RefreshUiNow()) {
         displayed_dial = view.dial;
+        settings_dirty = true;
         report_dirty = true;
         ESP_LOGI(TAG, "Dial displayed: %d", view.dial);
       } else {

@@ -20,5 +20,15 @@ int main() {
   auto before = state.mask;
   state.Group(255, 8);
   assert(state.mask == before);
+  state.party = true;
+  state.Toggle(3, 3);
+  assert(!state.party && state.mask == 0x11114111);
+  state.Toggle(3, 3);
+  assert(state.mask == 0x11110111);
+  state.Group(128, 4);
+  state.ToggleChannel(30);
+  assert(!state.flash && (state.mask >> 28) == 5);
+  state.ToggleChannel(31);
+  assert((state.mask >> 28) == 5);
   std::cout << "LIGHT_STATE_TESTS_PASSED\n";
 }

@@ -127,8 +127,10 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                     icon: onlineAi
                         ? Icons.cloud_done_rounded
                         : Icons.memory_rounded,
-                    text: onlineAi
-                        ? (zh ? '云端大模型在线' : 'Cloud AI Ready')
+                    text: !state.aiEnabled
+                        ? (zh ? '语音已关闭' : 'Voice disabled')
+                        : onlineAi
+                        ? (zh ? '圆屏语音在线' : 'Device voice online')
                         : (zh ? '圆屏语音未连接' : 'Device voice offline'),
                     color: onlineAi ? AppColors.online : AppColors.amber,
                   ),
@@ -138,7 +140,25 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
           ),
         ),
         const SizedBox(height: 14),
-        // 模拟自然语义语音控灯测试
+        if (state.aiConfigPending || state.aiConfigDiverged)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              state.aiConfigPending
+                  ? (zh ? '正在同步圆屏和云端' : 'Syncing device and cloud')
+                  : (zh ? '语音设置尚未同步' : 'Voice settings out of sync'),
+            ),
+            trailing: state.aiConfigPending
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : TextButton(
+                    onPressed: () => state.updateAiSettings(),
+                    child: Text(zh ? '重新同步' : 'Retry sync'),
+                  ),
+          ),
+        // 快捷指令
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -183,16 +203,11 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                     ),
                   ),
                   _VoiceChip(
-                    label: zh ? '顶灯调暗到 50%' : 'Roof lights 50%',
+                    label: zh ? '白光亮度 50%' : 'White brightness 50%',
                     onTap: () => state.runShortcut(
-                      zh ? '“顶灯调暗到 50%”' : '“Dim roof lights to 50%”',
-                      () {
-                        state.setBrightness(50, commit: true);
-                        state.applyGroups(1 << 3, GroupAct.white);
-                      },
-                      zh
-                          ? '收到，已点亮顶灯并将白光亮度调至 50%。'
-                          : 'Roof lights on at 50% brightness.',
+                      zh ? '白光亮度调到50%' : 'Set white brightness 50%',
+                      () => state.setBrightness(50, commit: true),
+                      zh ? '白光亮度已调至 50%。' : 'White brightness set to 50%.',
                     ),
                   ),
                   _VoiceChip(
@@ -260,7 +275,14 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   ),
                   const SizedBox(width: 8),
                   FilledButton(
-                    onPressed: state.voiceBusy ? null : _sendChat,
+                    onPressed:
+                        state.voiceBusy ||
+                            state.voiceActive ||
+                            !state.aiEnabled ||
+                            state.aiConfigPending ||
+                            state.aiConfigDiverged
+                        ? null
+                        : _sendChat,
                     style: FilledButton.styleFrom(
                       backgroundColor: AppColors.cyan,
                       foregroundColor: const Color(0xFF0A0C10),

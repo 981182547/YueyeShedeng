@@ -45,6 +45,26 @@ class BleManager {
   bool notifyReady = false;
   bool waitingForStatus = false;
   Timer? _queryTimer;
+  Timer? _watchdog;
+  bool _gotTelemetry = false, _gotLights = false;
+  DateTime? _lastLights, _lastTelemetry;
+  bool _disposed = false;
+
+  void _watchStatus() {
+    if (!isConnected || _disposed) return;
+    final now = DateTime.now();
+    if (!waitingForStatus &&
+        ((_lastLights != null && now.difference(_lastLights!).inSeconds >= 7) ||
+            (_lastTelemetry != null &&
+                now.difference(_lastTelemetry!).inSeconds >= 12))) {
+      _gotLights = _gotTelemetry = false;
+      waitingForStatus = true;
+      _queries = 0;
+      _log(_s.syncPairing);
+      _requestStatus();
+    }
+  }
+
   int _queries = 0;
 
   // Encrypted writes can be refused while the OS is showing its pairing
@@ -53,6 +73,7 @@ class BleManager {
     if (!waitingForStatus || !isConnected) return;
     if (++_queries > 4) {
       _log(_s.syncTimeout);
+      unawaited(_failedConnection(_connectionGeneration, retry: true));
       return;
     }
     unawaited(send(Protocol.query()));
@@ -217,12 +238,31 @@ class BleManager {
     );
   }
 
-  Future<void> connectTo(BluetoothDevice device) async {
+  Future<void> _failedConnection(int generation, {required bool retry}) async {
+    if (generation != _connectionGeneration || _disposed) return;
+    final old = _device;
+    _cleanup();
+    final afterCleanup = _connectionGeneration;
+    try {
+      await old?.disconnect().timeout(const Duration(seconds: 3));
+    } catch (_) {}
+    if (afterCleanup != _connectionGeneration || _disposed) return;
+    _setState(Conn.disconnected);
+    if (retry && !_manualDisconnect) _scheduleReconnect();
+  }
+
+  Future<void> connectTo(
+    BluetoothDevice device, {
+    bool automatic = false,
+  }) async {
     await stopScan();
+    if (automatic && (_state != Conn.disconnected || _manualDisconnect)) return;
     if (_state == Conn.connected || _state == Conn.connecting) {
       await disconnect(silent: true);
     }
 
+    if (_disposed || (automatic && _manualDisconnect)) return;
+    _manualDisconnect = false;
     _retryTimer?.cancel();
     _setState(Conn.connecting);
     _device = device;
@@ -255,7 +295,7 @@ class BleManager {
       }
       if (rx == null ||
           (!rx.properties.write && !rx.properties.writeWithoutResponse)) {
-        await disconnect(silent: true);
+        await _failedConnection(generation, retry: automatic);
         _log(_s.bleNoWritable);
         return;
       }
@@ -264,7 +304,7 @@ class BleManager {
       await _subscribeNotify(services, generation);
       if (generation != _connectionGeneration) return;
       if (!notifyReady) {
-        await disconnect(silent: true);
+        await _failedConnection(generation, retry: automatic);
         return;
       }
 
@@ -283,7 +323,10 @@ class BleManager {
 
       _lastDeviceId = device.remoteId.str;
       _manualDisconnect = false;
-      _retry = 0;
+      _watchdog = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => _watchStatus(),
+      );
       onRemember?.call(_lastDeviceId!, name);
 
       waitingForStatus = true;
@@ -293,11 +336,11 @@ class BleManager {
       _requestStatus();
     } on TimeoutException {
       if (generation != _connectionGeneration) return;
-      await disconnect(silent: true);
+      await _failedConnection(generation, retry: automatic);
       _log(_s.bleTimeout);
     } catch (e) {
       if (generation != _connectionGeneration) return;
-      await disconnect(silent: true);
+      await _failedConnection(generation, retry: automatic);
       _log(_s.bleConnectFailed(e));
     }
   }
@@ -351,14 +394,24 @@ class BleManager {
       if (_rxBuf.length < 4 + len) return;
       final payload = _rxBuf.sublist(4, 4 + len);
       _rxBuf.removeRange(0, 4 + len);
-      if (waitingForStatus &&
-          ((op == Protocol.opStatus &&
-                  payload.length >= 9 &&
-                  payload[4] != Protocol.fwVersionKnob) ||
-              (op == Protocol.opTelemetry &&
-                  TelemetryPacket.parse(payload) != null) ||
-              (op == Protocol.opMotorStatus &&
-                  MotorStatusPacket.parse(payload) != null))) {
+      if (op == Protocol.opTelemetry &&
+          TelemetryPacket.parse(payload) != null) {
+        if (_state != Conn.connected) continue;
+        _gotTelemetry = true;
+        _lastTelemetry = DateTime.now();
+      } else if (op == Protocol.opStatus &&
+          payload.length >= 9 &&
+          payload[3] <= 100) {
+        if (_state != Conn.connected) continue;
+        _gotLights = true;
+        _lastLights = DateTime.now();
+        if (payload[4] != Protocol.fwVersionKnob) _gotTelemetry = true;
+      }
+      final motor =
+          op == Protocol.opMotorStatus &&
+          MotorStatusPacket.parse(payload) != null;
+      if (waitingForStatus && ((_gotTelemetry && _gotLights) || motor)) {
+        _retry = 0;
         _queryTimer?.cancel();
         waitingForStatus = false;
         _log(_s.bleConnected);
@@ -368,7 +421,12 @@ class BleManager {
   }
 
   void _scheduleReconnect() {
-    if (!autoReconnect || _lastDeviceId == null) return;
+    if (_disposed ||
+        _manualDisconnect ||
+        !autoReconnect ||
+        _lastDeviceId == null) {
+      return;
+    }
     _retryTimer?.cancel();
     const backoff = [2, 4, 8, 15, 30];
     final delay =
@@ -382,10 +440,21 @@ class BleManager {
 
   Future<void> reconnectLast() async {
     final id = _lastDeviceId;
-    if (id == null || _state != Conn.disconnected) return;
-    if (!await _ensureReady()) return;
+    if (_disposed || id == null || _state != Conn.disconnected) return;
+    final generation = _connectionGeneration;
     try {
-      await connectTo(BluetoothDevice.fromId(id));
+      final ready = await _ensureReady();
+      if (_disposed ||
+          generation != _connectionGeneration ||
+          _manualDisconnect ||
+          _state != Conn.disconnected) {
+        return;
+      }
+      if (!ready) {
+        if (await hasPermissions()) _scheduleReconnect();
+        return;
+      }
+      await connectTo(BluetoothDevice.fromId(id), automatic: true);
     } catch (e) {
       _log(_s.bleRetryFailed(e));
       _scheduleReconnect();
@@ -433,6 +502,7 @@ class BleManager {
 
   Future<void> disconnect({bool silent = false}) async {
     _manualDisconnect = true;
+    _connectionGeneration++;
     _retryTimer?.cancel();
     _retryTimer = null;
     try {
@@ -448,6 +518,9 @@ class BleManager {
 
   void _cleanup() {
     _connectionGeneration++;
+    _watchdog?.cancel();
+    _lastLights = _lastTelemetry = null;
+    _gotTelemetry = _gotLights = false;
     _queryTimer?.cancel();
     waitingForStatus = false;
     _scanSub?.cancel();
@@ -464,6 +537,7 @@ class BleManager {
   }
 
   void dispose() {
+    _disposed = true;
     _retryTimer?.cancel();
     _cleanup();
   }

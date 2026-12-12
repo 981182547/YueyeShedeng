@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import sqlite3
 from typing import Any
@@ -12,24 +13,9 @@ import httpx
 from ..config import settings
 from ..schemas import VoiceAction
 from .http_client import http_client
+from .light_language import NAMES, is_fast_light_command as is_fast_light_command, resolve
 
 logger = logging.getLogger(__name__)
-
-# 8 组灯掩码（与 Flutter App / 2.0 固件完全一致）
-GROUP_KEYWORDS: list[tuple[list[str], int, str]] = [
-    (["前杠内侧", "中网", "上排灯条", "bar upper"], 1 << 4, "前杠内侧"),
-    (["前杠外侧", "下排灯条", "bar lower"], 1 << 5, "前杠外侧"),
-    (["前杠灯", "前杠", "bumper"], 1 << 0, "前杠灯"),
-    (["a柱直射", "内侧a柱", "pillar spot"], 1 << 1, "A柱直射"),
-    (["a柱侧位", "外侧a柱", "pillar side"], 1 << 2, "A柱侧位"),
-    (["a柱"], (1 << 1) | (1 << 2), "A柱射灯"),
-    (["顶灯", "车顶灯", "roof"], 1 << 3, "顶灯"),
-    (["右侧灯", "右边灯", "右灯", "right"], 1 << 6, "右侧灯"),
-    (["左侧灯", "左边灯", "左灯", "left"], 1 << 7, "左侧灯"),
-    (["主灯", "main"], 0x0F, "主灯"),
-    (["辅助灯", "辅灯", "aux"], 0xF0, "辅助灯"),
-    (["全车", "全部", "所有", "全灯", "all"], 0xFF, "全部射灯"),
-]
 
 ROLE_PROMPTS: dict[str, str] = {
     "copilot": "你是硬派越野领航员，说话干脆利落（20-45字），擅长控灯、坡度与电瓶提醒。",
@@ -39,6 +25,46 @@ ROLE_PROMPTS: dict[str, str] = {
 }
 
 
+def _reading(context, key, low, high):
+    value = context.get(key)
+    if type(value) not in (int, float) or not low <= value <= high or not math.isfinite(value):
+        return None
+    return value
+
+
+def _state_lines(context):
+    def fmt(key, low, high, unit):
+        value = _reading(context, key, low, high)
+        return f"{value:g}{unit}" if value is not None else "未知"
+
+    parked = context.get("parked")
+    state = [
+        f"圆屏电量{fmt('battery_pct', 0, 100, '%')}",
+        f"车辆电瓶{fmt('battery_v', 0, 60, 'V')}",
+        f"全局白光亮度{fmt('brightness', 0, 100, '%')}",
+        f"侧倾{fmt('roll', -180, 180, '°')}",
+        f"俯仰{fmt('pitch', -90, 90, '°')}",
+        "已驻车" if parked is True else "行驶中" if parked is False else "驻车状态未知",
+    ]
+    mask = context.get("ch_mask")
+    if type(mask) is int and 0 <= mask <= 0x77777777 and not (mask & 0x88888888):
+        flash, dim = context.get("flash_mask"), context.get("dim_mask")
+        lamps = []
+        for i, name in enumerate(NAMES):
+            bits = (mask >> (i * 4)) & 7
+            mode = "+".join(label for j, label in enumerate(("白光", "日行", "黄光")) if bits & (1 << j))
+            if type(flash) is int and flash & (1 << i):
+                mode = "爆闪"
+            elif type(dim) is int and dim & (1 << i):
+                mode = "微亮"
+            if mode:
+                lamps.append(name + mode)
+        state.append("娱乐模式中" if context.get("party") is True else "灯组设置为" + ("、".join(lamps) or "全关"))
+    if context.get("test_board") is True:
+        state.append("当前为测试圆屏，仅报告设置，不代表实车灯已亮")
+    return "，".join(state)
+
+
 def _build_system_prompt(
     role_id: str,
     memory_zh: str,
@@ -46,16 +72,11 @@ def _build_system_prompt(
     context: dict[str, Any],
 ) -> str:
     persona = ROLE_PROMPTS.get(role_id, ROLE_PROMPTS["copilot"])
-    bat = context.get("battery_v", 12.6)
-    roll = context.get("roll", 0.0)
-    pitch = context.get("pitch", 0.0)
-    parked = context.get("parked", True)
-    bright = context.get("brightness", 85)
-
     lines = [
         f"{persona}",
         "你运行在车载智能语音旋钮 2.0 系统中，用户正在驾驶或露营。",
-        f"当前车辆状态：电瓶 {bat}V，白光亮度 {bright}%，侧倾 {roll}°，俯仰 {pitch}°，{'已驻车' if parked else '行驶中'}。",
+        "当前读数为" + _state_lines(context) + "。未上报或未知的状态不可猜测。白光亮度全局共享。",
+        "查询、否定、条件句禁止调用控制工具。只在收到明确指令时操作。",
         "射灯分组（bitmask）：0=前杠灯(1), 1=A柱直射(2), 2=A柱侧位(4), 3=顶灯(8), 4=前杠内侧(16), 5=前杠外侧(32), 6=右侧灯(64), 7=左侧灯(128)；主灯=15，辅助灯=240，全部=255。",
         "灯模式 act：0=关, 1=白光, 2=日行灯, 3=暖黄氛围灯, 4=爆闪, 5=微亮。",
         "用户要求开关灯、调亮度、开娱乐模式时，优先调用对应工具并给出简短确认回复。",
@@ -296,19 +317,19 @@ def _local_fallback_chat(
     has_camp_module: bool,
     context: dict[str, Any],
 ) -> tuple[str, list[VoiceAction]]:
-    """无 LLM API Key 时的内置中文多轮语义控灯引擎（支持指代上下文，如“顶灯”→“再暗一点/关掉它”）。"""
+    """Handle deterministic commands and read-only fallback without guessing state."""
     lower = user_text.lower()
     actions: list[VoiceAction] = []
-    bat = context.get("battery_v", 12.6)
-    roll = context.get("roll", 0.0)
-    pitch = context.get("pitch", 0.0)
-    cur_bright = int(context.get("brightness", 80))
+    bat = _reading(context, "battery_v", 0, 60)
+    pct = _reading(context, "battery_pct", 0, 100)
+    roll = _reading(context, "roll", -180, 180)
+    pitch = _reading(context, "pitch", -90, 90)
 
     # 1. 露营帐篷 / 侧边帐 / 车尾收缩意图（严格遵循安全铁律）
     if any(k in lower for k in ("帐篷", "侧边帐", "侧帐", "车尾", "收缩", "露营机构", "tent", "awning")):
         if has_camp_module:
             actions.append(VoiceAction(type="open_camp_tab"))
-            warn = f"（当前倾角 {max(abs(roll), abs(pitch)):.1f}°，建议先找平）" if max(abs(roll), abs(pitch)) > 8 else ""
+            warn = f"（当前倾角 {max(abs(roll or 0), abs(pitch or 0)):.1f}°，建议先找平）" if max(abs(roll or 0), abs(pitch or 0)) > 8 else ""
             return (
                 f"已为您切换到露营控制页{warn}，为防撞顶夹手请确认周围无障碍物后长按点动操作。",
                 actions,
@@ -320,115 +341,19 @@ def _local_fallback_chat(
 
     # 2. 车辆电瓶 / 坡度状态查询
     if any(k in lower for k in ("电压", "电瓶", "电量", "battery")):
-        tip = "电压偏低，建议先着车补电。" if float(bat) < 11.8 else "供电状态正常。"
-        return (f"当前前舱电瓶电压 {float(bat):.1f}V，{tip}", [])
-    if any(k in lower for k in ("坡度", "倾角", "水平", "侧倾", "俯仰")):
-        return (f"当前车身侧倾 {float(roll):+.1f}°，俯仰 {float(pitch):+.1f}°。", [])
+        if "电瓶" not in lower and "电压" not in lower:
+            return (f"圆屏剩余电量 {pct:g}%。" if pct is not None else "暂时无法读取圆屏电量。", [])
+        return (f"当前车辆电瓶电压 {bat:.1f}V。" if bat is not None else "暂时无法读取车辆电瓶电压。", [])
+    if any(k in lower for k in ("坡度", "倾角", "水平", "侧倾", "俯仰", "姿态角")):
+        if roll is None or pitch is None:
+            return ("暂时无法读取姿态。", [])
+        return (f"当前侧倾 {roll:+.1f}°，俯仰 {pitch:+.1f}°。", [])
 
-    # 3. 娱乐模式
-    if any(k in lower for k in ("娱乐", "派对", "跑马", "party")):
-        turn_off = any(k in lower for k in ("关", "停", "退出", "off"))
-        actions.append(VoiceAction(type="party", on=not turn_off))
-        return ("已关闭娱乐模式。" if turn_off else "娱乐模式已启动，8 组射灯轮流爆闪！", actions)
-
-    # 4. 识别目标灯组（未提及时沿用上一轮 last_group_mask，实现“下句接上句”）
-    matched_mask: int | None = None
-    matched_name = ""
-    for keys, mask, label in GROUP_KEYWORDS:
-        if any(k in lower for k in keys):
-            matched_mask = mask
-            matched_name = label
-            break
-
-    last_mask = int(device_row["last_group_mask"] or 0x0F)
-    target_mask = matched_mask if matched_mask is not None else last_mask
-    if matched_mask is not None:
-        conn.execute(
-            "UPDATE devices SET last_group_mask = ? WHERE device_id = ?",
-            (matched_mask, device_row["device_id"]),
-        )
-    target_label = matched_name or "刚才操作的灯组"
-
-    # 5. 亮度调节（绝对值 / 相对“暗一点/亮一点”）
-    m_pct = re.search(r"(\d{1,3})\s*%?", user_text)
-    if any(k in lower for k in ("亮度", "调暗", "调亮", "暗一点", "亮一点", "百分之", "bright", "dim")):
-        if m_pct:
-            duty = max(5, min(100, int(m_pct.group(1))))
-        elif any(k in lower for k in ("暗", "低", "小", "dim")):
-            duty = max(10, cur_bright - 25)
-        else:
-            duty = min(100, cur_bright + 25)
-        actions.append(VoiceAction(type="brightness", duty=duty))
-        if matched_mask is not None:
-            actions.append(VoiceAction(type="group_set", groups=target_mask, act=1))
-            return (f"收到，已将{target_label}点亮并调节白光亮度至 {duty}%。", actions)
-        return (f"好的，已将白光亮度调节至 {duty}%。", actions)
-
-    # 6. 全关 / 单组关
-    if any(k in lower for k in ("全关", "全部关", "都关", "all off")):
-        actions.append(VoiceAction(type="all_off"))
-        return ("已关闭全部外置射灯。", actions)
-    if any(k in lower for k in ("关掉", "关闭", "关了", "熄灭", "turn off")):
-        if matched_mask is None and any(k in lower for k in ("灯", "射灯")) and "它" not in lower:
-            actions.append(VoiceAction(type="all_off"))
-            return ("已关闭全部外置射灯。", actions)
-        actions.append(VoiceAction(type="group_set", groups=target_mask, act=0))
-        return (f"好的，已关闭{target_label}。", actions)
-
-    # 7. 模式切换（氛围 / 爆闪 / 日行 / 微亮 / 白光）
-    if any(k in lower for k in ("氛围", "黄光", "营地", "amber")):
-        g = matched_mask if matched_mask is not None else 0xFF
-        actions.append(VoiceAction(type="group_set", groups=g, act=3))
-        return (f"好的，已将{matched_name or '全车射灯'}切换为暖黄氛围灯。", actions)
-    if any(k in lower for k in ("爆闪", "警示", "闪烁", "strobe", "flash")):
-        g = matched_mask if matched_mask is not None else 0x0F
-        actions.append(VoiceAction(type="group_set", groups=g, act=4))
-        return (f"收到，已开启{matched_name or '主灯'}爆闪模式。", actions)
-    if any(k in lower for k in ("日行", "drl")):
-        g = matched_mask if matched_mask is not None else 0x0F
-        actions.append(VoiceAction(type="group_set", groups=g, act=2))
-        return (f"好的，已开启{matched_name or '主灯'}日行灯。", actions)
-    if any(k in lower for k in ("微亮", "夜灯")):
-        g = matched_mask if matched_mask is not None else 0x0F
-        actions.append(VoiceAction(type="group_set", groups=g, act=5))
-        return (f"好的，已切换{matched_name or '主灯'}为微亮模式。", actions)
-    if matched_mask is not None or any(k in lower for k in ("白光", "开灯", "打开", "点亮")):
-        g = matched_mask if matched_mask is not None else 0x0F
-        actions.append(VoiceAction(type="group_set", groups=g, act=1))
-        return (f"收到，已为您点亮{matched_name or '主灯'}白光。", actions)
-
-    # 8. 闲聊 / 记忆回应
-    mem = device_row["memory_zh"] or ""
-    if any(k in lower for k in ("我是谁", "记住", "我开什么车", "你记得")):
-        if mem:
-            return (f"我记得：{mem}。有什么控灯需要随时吩咐！", [])
-        return ("我已经记下了，后续对话会自动结合您的习惯为您控灯。", [])
-
-    role_id = device_row["role_id"]
-    if role_id == "pro":
-        return ("收到，待命中。", [])
-    return (
-        f"收到（当前使用本地语义引擎，填入 LLM_API_KEY 后可开启大模型自由对话）。当前电瓶 {float(bat):.1f}V。",
-        [],
-    )
-
-
-def is_fast_light_command(text: str) -> bool:
-    """Closed grammar: questions, negations and compound instructions stay with LLM."""
-    text = re.sub(r"\s+", "", text.lower()).rstrip("。！!.")
-    text = re.sub(r"^(?:请帮我|帮我|请)", "", text)
-    if len(text) > 32:
-        return False
-    targets = [key for keys, _, _ in GROUP_KEYWORDS for key in keys if re.search(r"[\u4e00-\u9fff]", key)]
-    targets += ["所有灯", "全部灯", "全车射灯", "全部射灯", "所有射灯"]
-    target = "(?:" + "|".join(re.escape(k) for k in sorted(targets, key=len, reverse=True)) + ")"
-    operation = r"(?:打开|开启|点亮|关闭|关掉|熄灭)"
-    return bool(
-        re.fullmatch(operation + target + r"(?:白光)?", text)
-        or re.fullmatch(target + operation, text)
-        or re.fullmatch(r"(?:全关|全部关灯|关闭全部射灯|关掉它|关闭它|再暗一点|再亮一点|暗一点|亮一点)", text)
-        or re.fullmatch(r"(?:把)?(?:白光)?亮度(?:调到|调至|设为|设置为)?(?:[5-9]|[1-9][0-9]|100)%?", text)
-    )
+    if device_row["memory_enabled"] and device_row["memory_zh"] and any(
+        k in lower for k in ("我是谁", "记住", "我开什么车", "你记得")
+    ):
+        return (f"我记得{device_row['memory_zh']}。", [])
+    return ("暂时无法理解这句话，请明确指定操作和灯组。", [])
 
 
 async def run_voice_agent(
@@ -441,9 +366,16 @@ async def run_voice_agent(
     *,
     hardware: bool = False,
 ) -> tuple[str, list[VoiceAction], str]:
-    if hardware and is_fast_light_command(user_text):
-        reply, actions = _local_fallback_chat(conn, device_row, user_text, has_camp_module, context)
-        return reply, actions, "local_fast"
+    parsed = resolve(conn, device_row, user_text, context, hardware=hardware)
+    if parsed is not None:
+        reply, actions = parsed
+        return reply, actions, "local_fast" if actions else "local_status"
+    if re.fullmatch(
+        r"(?:请问|查看|查询|现在|当前|圆屏|设备|车身|的)*(?:电量|电瓶电压|电压|侧倾|俯仰|姿态角|倾角|坡度)"
+        r"(?:还剩|是|有|为|多少|几度|度|呢|啊)*[?？。]?", user_text.strip()
+    ):
+        reply, _ = _local_fallback_chat(conn, device_row, user_text, has_camp_module, context)
+        return reply, [], "local_status"
     if settings.llm_enabled:
         prompt = _build_system_prompt(
             role_id=device_row["role_id"],
@@ -461,6 +393,14 @@ async def run_voice_agent(
                 has_camp_module=has_camp_module,
                 hardware=hardware,
             )
+            if actions and (
+                re.search(r"[不未莫勿禁否别吗呢么没？?]|取消|如果|假如|要是|当.+时|有没有|多少|哪些|告诉我|查询|看看|"
+                          r"\b(?:not|never|don['’]?t|if|is|are|what|which|why|how)\b", user_text, re.I)
+                or re.search(r"等会|之后|之前|明天|一会儿|稍后|定时|或者|还是|(?<![左右内外两])侧灯", user_text)
+                or not re.search(r"打开|关掉|关闭|开启|开灯|关灯|全开|全关|切换|换成|设为|设置|调|亮一点|暗一点|"
+                                 r"点亮|熄灭|只留|展开|收回|启动|停止|退出|\b(?:turn|switch|dim|set|enable|disable)\b", user_text, re.I)
+            ):
+                return "未执行控制操作。" + _state_lines(context) + "。", [], "read_only"
             return reply, actions, "llm"
         except Exception as error:
             # 上游 LLM 异常时自动平滑降级到本地语义引擎，避免车内控灯不可用
@@ -482,8 +422,7 @@ async def run_voice_agent(
                     "智能对话超时，请稍后重试" if timeout else "智能对话暂时不可用，请稍后重试") from None
 
     if hardware:
-        # The general fallback matches mentions of lights, even in negated chat.
-        # Only the closed grammar above may execute locally on hardware.
+        # No implicit hardware action when the model is unavailable.
         return "智能对话尚未配置，请先使用明确的开关灯指令。", [], "local_fallback"
 
     reply, actions = _local_fallback_chat(
