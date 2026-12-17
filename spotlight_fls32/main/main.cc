@@ -1,6 +1,5 @@
 #include "board.h"
 #include "panel.h"
-#include <atomic>
 #include "driver/i2c_master.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
@@ -15,9 +14,23 @@
 namespace {
 using namespace fls32;
 constexpr char tag[] = "FLS32";
-std::atomic<unsigned> te_count{}, tp_count{};
-std::atomic<int> edges{};
-static_assert(std::atomic<int>::is_always_lock_free);
+// Xtensa does not guarantee lock-free std::atomic<int>. Keep the shared
+// section limited to GPIO counters, never bus transfers or log output.
+portMUX_TYPE irq_lock = portMUX_INITIALIZER_UNLOCKED;
+struct Counters {
+    unsigned te, touch;
+    int edges;
+};
+Counters pending{};
+
+Counters sample_counters() {
+    portENTER_CRITICAL(&irq_lock);
+    const Counters sample = pending;
+    pending.edges = 0;
+    portEXIT_CRITICAL(&irq_lock);
+    return sample;
+}
+
 int previous;
 i2c_master_bus_handle_t bus;
 adc_oneshot_unit_handle_t adc;
@@ -31,11 +44,15 @@ void output_low(gpio_num_t pin) {
 int ab() { return (gpio_get_level(kEncA) << 1) | gpio_get_level(kEncB); }
 void encoder_isr(void*) {
     const int next = ab();
-    edges.fetch_add(transition(previous, next), std::memory_order_relaxed);
+    portENTER_CRITICAL_ISR(&irq_lock);
+    pending.edges += transition(previous, next);
     previous = next;
+    portEXIT_CRITICAL_ISR(&irq_lock);
 }
 void count_isr(void* arg) {
-    static_cast<std::atomic<unsigned>*>(arg)->fetch_add(1, std::memory_order_relaxed);
+    portENTER_CRITICAL_ISR(&irq_lock);
+    ++*static_cast<unsigned*>(arg);
+    portEXIT_CRITICAL_ISR(&irq_lock);
 }
 
 i2c_master_dev_handle_t device(int addr) {
@@ -132,9 +149,9 @@ extern "C" void app_main() {
         ESP_ERROR_CHECK(gpio_isr_handler_add(pin, encoder_isr, nullptr));
     }
     ESP_ERROR_CHECK(gpio_set_intr_type(kTe, GPIO_INTR_NEGEDGE));
-    ESP_ERROR_CHECK(gpio_isr_handler_add(kTe, count_isr, &te_count));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(kTe, count_isr, &pending.te));
     ESP_ERROR_CHECK(gpio_set_intr_type(kTouchInt, GPIO_INTR_NEGEDGE));
-    ESP_ERROR_CHECK(gpio_isr_handler_add(kTouchInt, count_isr, &tp_count));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(kTouchInt, count_isr, &pending.touch));
 
     i2c_master_bus_config_t cfg{};
     cfg.i2c_port = 0;
@@ -151,13 +168,14 @@ extern "C" void app_main() {
     ESP_LOGI(tag, "CST820 0x15 %s", i2c_master_probe(bus,kTouch,25) == ESP_OK
              ? "ACK" : "waiting for touch");
     const auto touch = device(kTouch);
-    unsigned seen = 0, failures = 0, contacts = 0;
+    unsigned seen = 0, failures = 0, contacts = 0, last_te = 0;
     int level = 80, remainder = 0;
     int64_t next_sample = 0, next_report = 0, last_ok = 0, next_log = 0;
     bool down = false, retry = false;
     for (;;) {
         const int64_t now = esp_timer_get_time() / 1000;
-        const unsigned irq = tp_count.load();
+        const auto sample = sample_counters();
+        const unsigned irq = sample.touch;
         if (now >= next_sample && (irq != seen || down || retry || !gpio_get_level(kTouchInt))) {
             seen = irq;
             next_sample = now + 12;
@@ -186,7 +204,7 @@ extern "C" void app_main() {
                 }
             }
         }
-        remainder += edges.exchange(0);
+        remainder += sample.edges;
         if (remainder >= 4 || remainder <= -4) {
             const int cycles = remainder / 4;
             remainder %= 4;
@@ -196,7 +214,8 @@ extern "C" void app_main() {
         }
         if (now >= next_report) {
             ESP_LOGI(tag, "TE edges=%u TP IRQ=%u contacts=%u invalid=%u",
-                     te_count.exchange(0), irq, contacts, failures);
+                     sample.te - last_te, irq, contacts, failures);
+            last_te = sample.te;
             battery();
             next_report = now + 3000;
         }
