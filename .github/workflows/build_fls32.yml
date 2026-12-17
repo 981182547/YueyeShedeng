@@ -1,0 +1,43 @@
+name: FLS32 1.73 寸 N16R8 首板自检
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'spotlight_fls32/**'
+      - '.github/workflows/build_fls32.yml'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container:
+      image: espressif/idf:release-v6.1
+    defaults:
+      run:
+        working-directory: spotlight_fls32
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: 测试坐标、末行、编码器和分压换算
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror tests/logic.cc -o /tmp/logic
+          /tmp/logic
+      - name: 生成 ESP32-S3 N16R8 自检固件
+        run: |
+          source "$IDF_PATH/export.sh"
+          idf.py set-target esp32s3
+          idf.py build
+          grep -qx CONFIG_SPIRAM_MODE_OCT=y sdkconfig
+          grep -qx CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y sdkconfig
+          idf.py merge-bin -o FLS32-N16R8-CHECK-0x0.bin
+          mkdir release
+          cp build/FLS32-N16R8-CHECK-0x0.bin README.md release/
+          cd release
+          sha256sum *.bin > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FLS32-N16R8-CHECK
+          path: spotlight_fls32/release/
+          if-no-files-found: error
+          retention-days: 30
