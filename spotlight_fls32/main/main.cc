@@ -1,5 +1,9 @@
 #include "board.h"
+#include "audio.h"
+#include "signals.h"
 #include "panel.h"
+#include <fcntl.h>
+#include <unistd.h>
 #include "driver/i2c_master.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
@@ -33,6 +37,7 @@ Counters sample_counters() {
 
 int previous;
 i2c_master_bus_handle_t bus;
+i2c_master_dev_handle_t motion;
 adc_oneshot_unit_handle_t adc;
 adc_cali_handle_t cal;
 
@@ -75,18 +80,58 @@ void check_chips() {
     const bool ok = read_reg(codec, 0xfd, hi) && read_reg(codec, 0xfe, lo);
     ESP_LOGI(tag, "ES8311 ID=0x%02X%02X %s, PA muted", hi, lo,
              ok && hi == 0x83 && lo == 0x11 ? "OK" : "CHECK");
-    ESP_ERROR_CHECK(i2c_master_bus_rm_device(codec));
+    if (ok && hi == 0x83 && lo == 0x11) prepare_audio(codec);
+    else ESP_ERROR_CHECK(i2c_master_bus_rm_device(codec));
     for (int addr : {kImu, 0x6a}) {
         if (i2c_master_probe(bus, addr, 25) != ESP_OK) continue;
         auto imu = device(addr);
         uint8_t who = 0;
         bool found = read_reg(imu, 0, who) && who == 5;
-        ESP_ERROR_CHECK(i2c_master_bus_rm_device(imu));
         ESP_LOGI(tag, "QMI8658C address=0x%02X WHO_AM_I=0x%02X %s", addr, who,
                  found ? "OK" : "CHECK");
-        if (found) return;
+        if (found) {
+            motion = imu;
+            return;
+        }
+        ESP_ERROR_CHECK(i2c_master_bus_rm_device(imu));
     }
     ESP_LOGW(tag, "QMI8658C not identified");
+}
+
+bool enable_motion(bool enable) {
+    if (!motion) {
+        ESP_LOGW(tag, "QMI8658C unavailable");
+        return false;
+    }
+    // Disable before configuration. Auto-increment, 8 g, 512 dps, both filters.
+    constexpr uint8_t init[][2] = {{8,0},{2,0x40},{3,0x24},{4,0x54},{6,0x11},{8,3}};
+    for (const auto &pair : init) {
+        if (i2c_master_transmit(motion, pair, 2, 30) != ESP_OK) {
+            ESP_LOGW(tag, "IMU config failed reg=%02X", pair[0]);
+            return false;
+        }
+        if (!enable) break;
+    }
+    ESP_LOGI(tag, "IMU %s", enable ? "ON, send g again to stop" : "OFF");
+    return enable;
+}
+
+bool report_motion() {
+    const uint8_t start = 0x35;
+    uint8_t data[12]{};
+    if (i2c_master_transmit_receive(motion, &start, 1, data, sizeof(data), 30) != ESP_OK) {
+        ESP_LOGW(tag, "IMU read failed");
+        return false;
+    }
+    const Motion m = decode_motion(data);
+    const float norm = std::sqrt(m.ax*m.ax + m.ay*m.ay + m.az*m.az);
+    ESP_LOGI(tag, "[IMU] A(g) %.2f %.2f %.2f |A|=%.2f G(dps) %.1f %.1f %.1f",
+             m.ax,m.ay,m.az,norm,m.gx,m.gy,m.gz);
+    return true;
+}
+
+void help() {
+    ESP_LOGI(tag, "FLS32 CHECK 0.2.0 | t tone | m mic | r record+play | p replay | g IMU on/off | ? help");
 }
 
 void init_adc() {
@@ -168,12 +213,34 @@ extern "C" void app_main() {
     ESP_LOGI(tag, "CST820 0x15 %s", i2c_master_probe(bus,kTouch,25) == ESP_OK
              ? "ACK" : "waiting for touch");
     const auto touch = device(kTouch);
+    const bool console = fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) != -1;
+    if (!console) ESP_LOGE(tag, "USB serial input unavailable");
+    help();
+    bool streaming = false;
+    int64_t next_motion = 0;
     unsigned seen = 0, failures = 0, contacts = 0, last_te = 0;
     int level = 80, remainder = 0;
     int64_t next_sample = 0, next_report = 0, last_ok = 0, next_log = 0;
     bool down = false, retry = false;
     for (;;) {
         const int64_t now = esp_timer_get_time() / 1000;
+        char cmd;
+        if (console && read(STDIN_FILENO, &cmd, 1) == 1) {
+            if (cmd >= 'A' && cmd <= 'Z') cmd += 'a' - 'A';
+            switch (cmd) {
+                case 't': case 'm': case 'r': case 'p': request_audio(cmd); break;
+                case 'g':
+                    streaming = enable_motion(!streaming);
+                    next_motion = now + 100;
+                    break;
+                case '\r': case '\n': case ' ': break;
+                default: help(); break;
+            }
+        }
+        if (streaming && now >= next_motion) {
+            if (!report_motion()) streaming = enable_motion(false);
+            next_motion = now + 200;
+        }
         const auto sample = sample_counters();
         const unsigned irq = sample.touch;
         if (now >= next_sample && (irq != seen || down || retry || !gpio_get_level(kTouchInt))) {
@@ -213,8 +280,9 @@ extern "C" void app_main() {
             ESP_LOGI(tag, "ENC %+d brightness=%d/255", cycles, level);
         }
         if (now >= next_report) {
-            ESP_LOGI(tag, "TE edges=%u TP IRQ=%u contacts=%u invalid=%u",
-                     sample.te - last_te, irq, contacts, failures);
+            ESP_LOGI(tag, "TE edges=%u GPIO10=%d TP IRQ=%u GPIO39=%d contacts=%u invalid=%u",
+                     sample.te - last_te, gpio_get_level(kTe), irq,
+                     gpio_get_level(kTouchInt), contacts, failures);
             last_te = sample.te;
             battery();
             next_report = now + 3000;

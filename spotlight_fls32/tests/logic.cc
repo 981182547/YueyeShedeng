@@ -1,4 +1,5 @@
 #include "../main/geometry.h"
+#include "../main/signals.h"
 #include <cassert>
 using namespace fls32;
 
@@ -29,4 +30,16 @@ int main() {
     assert(transition(0,2)+transition(2,3)+transition(3,1)+transition(1,0) == -4);
     assert(transition(0,1)+transition(1,0) == 0 && transition(0,3) == 0);
     assert(battery_mv(1250) == 4000);
+    const uint8_t packet[12] = {0,16,0,240,0,0,0,64,0,192,0,128};
+    const auto m = decode_motion(packet);
+    assert(m.ax == 1 && m.ay == -1 && m.az == 0);
+    assert(m.gx == 256 && m.gy == -256 && m.gz == -512);
+    Meter dc{}, wave{}, extremes{};
+    for (int i = 0; i < 32000; ++i) {
+        dc.add(18000);
+        wave.add(i % 2 ? -900 : 1100);
+        extremes.add(i % 2 ? -32768 : 32767);
+    }
+    assert(dc.rms() == 0 && wave.rms() == 1000);
+    assert(extremes.rms() == 32767 && extremes.clipped == 32000);
 }
