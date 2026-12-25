@@ -3,6 +3,11 @@
 #include <cstdint>
 
 namespace fls32 {
+constexpr char command_byte(uint8_t b) {
+    if (b == '\r' || b == '\n' || b == '\t' || b == ' ') return 0;
+    if (b >= 'A' && b <= 'Z') return char(b + 'a' - 'A');
+    return b >= 33 && b < 127 ? char(b) : '!';
+}
 constexpr int kSize = 466, kGap = 6, kRows = 16;
 struct Point { int x, y; };
 struct Rect { int x, y, w, h; };  // logical, half open

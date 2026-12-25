@@ -28,6 +28,7 @@ jobs:
           source "$IDF_PATH/export.sh"
           idf.py set-target esp32s3
           idf.py build
+          echo "FLS32_VERSION=$(python -c 'import json; print(json.load(open("build/project_description.json"))["project_version"])')" >> "$GITHUB_ENV"
           grep -qx CONFIG_SPIRAM_MODE_OCT=y sdkconfig
           grep -qx CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y sdkconfig
           idf.py merge-bin -o FLS32-N16R8-CHECK-0x0.bin
@@ -37,7 +38,7 @@ jobs:
           sha256sum *.bin > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: FLS32-N16R8-CHECK
+          name: FLS32-N16R8-CHECK-${{ env.FLS32_VERSION }}
           path: spotlight_fls32/release/
           if-no-files-found: error
           retention-days: 30

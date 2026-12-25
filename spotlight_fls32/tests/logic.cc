@@ -4,6 +4,10 @@
 using namespace fls32;
 
 int main() {
+    assert(command_byte(0x67) == 'g' && command_byte('G') == 'g');
+    assert(command_byte('?') == '?' && command_byte('R') == 'r');
+    assert(command_byte('\r') == 0 && command_byte('\n') == 0);
+    assert(command_byte(0xff) == '!');
     int count = 0, pixels = 0;
     for (int y = 0; y < kSize;) {
         int n = rows(kSize-y);

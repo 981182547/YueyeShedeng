@@ -2,9 +2,9 @@
 #include "audio.h"
 #include "signals.h"
 #include "panel.h"
-#include <fcntl.h>
-#include <unistd.h>
 #include "driver/i2c_master.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
@@ -112,7 +112,7 @@ bool enable_motion(bool enable) {
         }
         if (!enable) break;
     }
-    ESP_LOGI(tag, "IMU %s", enable ? "ON, send g again to stop" : "OFF");
+    ESP_LOGI(tag, "IMU %s", enable ? "ON" : "OFF");
     return enable;
 }
 
@@ -130,8 +130,25 @@ bool report_motion() {
     return true;
 }
 
+bool start_console() {
+    // The default console can print via the USB FIFO without an RX ring.
+    // Use one owner for both directions; do not mix stdin with direct RX.
+    if (!usb_serial_jtag_is_driver_installed()) {
+        usb_serial_jtag_driver_config_t cfg{};
+        cfg.tx_buffer_size = 2048;
+        cfg.rx_buffer_size = 512;
+        const esp_err_t err = usb_serial_jtag_driver_install(&cfg);
+        if (err != ESP_OK) {
+            ESP_LOGE(tag, "USB RX init failed: %s", esp_err_to_name(err));
+            return false;
+        }
+    }
+    usb_serial_jtag_vfs_use_driver();
+    return true;
+}
+
 void help() {
-    ESP_LOGI(tag, "FLS32 CHECK 0.2.0 | t tone | m mic | r record+play | p replay | g IMU on/off | ? help");
+    ESP_LOGI(tag, "FLS32 CHECK 0.2.1 | t tone | m mic | r record+play | p replay | g IMU fast/off | ? help");
 }
 
 void init_adc() {
@@ -213,33 +230,45 @@ extern "C" void app_main() {
     ESP_LOGI(tag, "CST820 0x15 %s", i2c_master_probe(bus,kTouch,25) == ESP_OK
              ? "ACK" : "waiting for touch");
     const auto touch = device(kTouch);
-    const bool console = fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) != -1;
-    if (!console) ESP_LOGE(tag, "USB serial input unavailable");
+    const bool console = start_console();
     help();
-    bool streaming = false;
-    int64_t next_motion = 0;
+    // A slow sample remains visible even when the host has no working TX.
+    int motion_ms = enable_motion(true) ? 3000 : 0;
+    int64_t next_motion = esp_timer_get_time() / 1000 + 100;
+    unsigned rx_bytes = 0;
     unsigned seen = 0, failures = 0, contacts = 0, last_te = 0;
     int level = 80, remainder = 0;
     int64_t next_sample = 0, next_report = 0, last_ok = 0, next_log = 0;
     bool down = false, retry = false;
     for (;;) {
         const int64_t now = esp_timer_get_time() / 1000;
-        char cmd;
-        if (console && read(STDIN_FILENO, &cmd, 1) == 1) {
-            if (cmd >= 'A' && cmd <= 'Z') cmd += 'a' - 'A';
+        uint8_t byte = 0;
+        if (console && usb_serial_jtag_read_bytes(&byte, 1, 0) == 1) {
+            ++rx_bytes;
+            const char cmd = command_byte(byte);
+            if (cmd) ESP_LOGI(tag, "[RX] 0x%02X cmd=%c", unsigned(byte), cmd);
             switch (cmd) {
+                case 0: break;
                 case 't': case 'm': case 'r': case 'p': request_audio(cmd); break;
                 case 'g':
-                    streaming = enable_motion(!streaming);
+                    if (motion_ms == 200) {
+                        enable_motion(false);
+                        motion_ms = 0;
+                    } else if (motion_ms || enable_motion(true)) {
+                        motion_ms = 200;
+                        ESP_LOGI(tag, "IMU 5 Hz, send g to stop");
+                    }
                     next_motion = now + 100;
                     break;
-                case '\r': case '\n': case ' ': break;
                 default: help(); break;
             }
         }
-        if (streaming && now >= next_motion) {
-            if (!report_motion()) streaming = enable_motion(false);
-            next_motion = now + 200;
+        if (motion_ms && now >= next_motion) {
+            if (!report_motion()) {
+                enable_motion(false);
+                motion_ms = 0;
+            }
+            next_motion = now + motion_ms;
         }
         const auto sample = sample_counters();
         const unsigned irq = sample.touch;
@@ -280,6 +309,7 @@ extern "C" void app_main() {
             ESP_LOGI(tag, "ENC %+d brightness=%d/255", cycles, level);
         }
         if (now >= next_report) {
+            ESP_LOGI(tag, "v0.2.1 USB RX=%s bytes=%u", console ? "ready" : "failed", rx_bytes);
             ESP_LOGI(tag, "TE edges=%u GPIO10=%d TP IRQ=%u GPIO39=%d contacts=%u invalid=%u",
                      sample.te - last_te, gpio_get_level(kTe), irq,
                      gpio_get_level(kTouchInt), contacts, failures);
