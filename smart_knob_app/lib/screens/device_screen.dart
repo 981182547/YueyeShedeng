@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../widgets/power_icon.dart';
+
 import 'package:flutter/services.dart';
 
 import '../i18n/strings.dart';
@@ -17,6 +20,8 @@ class DeviceScreen extends StatefulWidget {
 }
 
 class _DeviceScreenState extends State<DeviceScreen> {
+  bool _editWifi = false;
+  String? _editingDevice;
   @override
   Widget build(BuildContext context) {
     final st = widget.state;
@@ -25,10 +30,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
     final tel = st.telemetry;
     final wifi = st.wifiStatus;
     final ota = st.ota;
+    final linked = st.isConnected && wifi.state == WifiConnState.connected;
+    final showNetworks =
+        !linked || (_editWifi && _editingDevice == st.boundDeviceId);
 
-    final connColor = st.demoMode
-        ? AppColors.cyan
-        : st.canControl
+    final connColor = st.canControl
         ? AppColors.online
         : st.conn == ConnState.disconnected
         ? AppColors.offline
@@ -70,24 +76,19 @@ class _DeviceScreenState extends State<DeviceScreen> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'ID: ${st.boundDeviceId}'
-                      '${st.deviceVersion != null ? '  ·  proto v${st.deviceVersion}' : ''}',
-                      style: const TextStyle(
-                        color: AppColors.textLo,
-                        fontSize: 11,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                    if (st.isConnected && st.testBoard)
+                    if (st.isConnected) ...[
+                      const SizedBox(height: 3),
                       Text(
-                        '${tel.knobFw}  ·  ${st.cloudSetupStatus}',
+                        [
+                          'ID  ${st.boundDeviceId}',
+                          if (tel.knobFw.isNotEmpty) tel.knobFw,
+                        ].join('  ·  '),
                         style: const TextStyle(
                           color: AppColors.textLo,
                           fontSize: 11,
                         ),
                       ),
+                    ],
                     if (st.statusLog.isNotEmpty ||
                         (st.isConnected && !st.canControl)) ...[
                       const SizedBox(height: 4),
@@ -111,7 +112,9 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 children: [
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: () => showDevicePicker(context, st),
+                      onPressed: connecting
+                          ? null
+                          : () => showDevicePicker(context, st),
                       style: FilledButton.styleFrom(
                         backgroundColor: AppColors.accent,
                         foregroundColor: Colors.white,
@@ -122,7 +125,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       ),
                       icon: const Icon(Icons.bluetooth_searching, size: 17),
                       label: Text(
-                        s.scanAndBind,
+                        connecting
+                            ? s.connecting
+                            : st.isConnected
+                            ? (zh ? '切换设备' : 'Switch device')
+                            : s.scanAndBind,
                         style: const TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
@@ -131,58 +138,60 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: st.isConnected || connecting || canRetry
-                        ? () {
-                            HapticFeedback.selectionClick();
-                            if (canRetry) {
-                              st.ble?.tryAutoConnect(st.savedDeviceId);
-                            } else if (st.demoMode) {
-                              st.setDemoMode(false);
-                            } else {
-                              st.ble?.disconnect();
+                  if (st.isConnected || connecting || canRetry)
+                    OutlinedButton(
+                      onPressed: st.isConnected || connecting || canRetry
+                          ? () {
+                              HapticFeedback.selectionClick();
+                              if (canRetry) {
+                                st.ble?.tryAutoConnect(st.savedDeviceId);
+                              } else {
+                                st.ble?.disconnect();
+                              }
                             }
-                          }
-                        : null,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.textHi,
-                      side: const BorderSide(color: AppColors.border),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 11,
+                          : null,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.textHi,
+                        side: const BorderSide(color: AppColors.border),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 11,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
                       ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(11),
+                      child: Text(
+                        connecting
+                            ? s.cancel
+                            : canRetry
+                            ? s.bleReconnect
+                            : s.disconnect,
+                        style: const TextStyle(fontSize: 12.5),
                       ),
                     ),
-                    child: Text(
-                      connecting
-                          ? s.cancel
-                          : canRetry
-                          ? s.bleReconnect
-                          : s.disconnect,
-                      style: const TextStyle(fontSize: 12.5),
-                    ),
-                  ),
                 ],
               ),
               const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
-                    child: _TelemetryTile(
-                      label: s.knobBattery,
-                      value: st.isConnected && tel.batteryPct != null
-                          ? '${tel.batteryPct}%'
-                          : '--',
-                      icon: tel.charging
-                          ? Icons.battery_charging_full_rounded
-                          : Icons.battery_std_rounded,
-                      color: !st.isConnected || tel.batteryPct == null
-                          ? AppColors.textLo
-                          : (tel.batteryPct! < 20
-                                ? AppColors.accent
-                                : AppColors.online),
+                    child: InkWell(
+                      onTap: st.isConnected
+                          ? () => showDialPower(context, st, fromDevice: true)
+                          : null,
+                      borderRadius: BorderRadius.circular(14),
+                      child: _TelemetryTile(
+                        label: s.knobBattery,
+                        value: st.isConnected && tel.batteryPct != null
+                            ? '${tel.batteryPct}%'
+                            : '--',
+                        icon: tel.powerIcon,
+                        leading: st.isConnected
+                            ? DialBattery(tel, width: 28, zh: st.zh)
+                            : null,
+                        color: st.isConnected ? Colors.white : AppColors.textLo,
+                      ),
                     ),
                   ),
 
@@ -217,7 +226,9 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       child: _TelemetryTile(
                         label: s.vehicleBattery,
                         value: st.isConnected && tel.vehicleVolts != null
-                            ? '${tel.vehicleVolts!.toStringAsFixed(1)}V'
+                            ? (tel.lowVehicleBattery
+                                  ? (zh ? '偏低' : 'Low')
+                                  : (zh ? '正常' : 'OK'))
                             : '--',
                         icon: Icons.directions_car_filled_rounded,
                         color: !st.isConnected || tel.vehicleVolts == null
@@ -274,14 +285,18 @@ class _DeviceScreenState extends State<DeviceScreen> {
                   borderRadius: BorderRadius.circular(14),
                   child: ListTile(
                     title: Text(
-                      tel.knobFw,
+                      tel.knobFw.startsWith('fls32')
+                          ? (zh ? '圆屏与调平' : 'Dial settings')
+                          : tel.knobFw,
                       style: const TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                     subtitle: Text(
-                      zh ? '灯光模拟 · 点此调平、调亮度和音量' : 'Simulated lights. Open Dials for level, display and sound.',
+                      zh
+                          ? '水平归零、亮度与音量 · 未接实灯'
+                          : 'Level, display and sound · No lamp output',
                       style: const TextStyle(
                         color: AppColors.textLo,
                         height: 1.5,
@@ -380,7 +395,13 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 icon: Icons.wifi_rounded,
                 color: AppColors.online,
                 title: s.wifiCardTitle,
-                subtitle: s.wifiCardSub,
+                subtitle: !st.canProvision
+                    ? (zh
+                          ? '连接并授权圆屏后即可配网'
+                          : 'Connect and authorize your dial first.')
+                    : linked
+                    ? null
+                    : s.wifiCardSub,
                 trailing: _Pill(
                   text: st.isConnected ? _wifiStateLabel(s, wifi.state) : '--',
                   color: st.isConnected
@@ -389,7 +410,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 ),
               ),
               const SizedBox(height: 10),
-              if (st.isConnected && wifi.ssid.isNotEmpty) ...[
+              if (linked) ...[
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(
@@ -422,17 +443,53 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       ),
                       if (wifi.ip.isNotEmpty)
                         Text(
-                          '${wifi.ip}  (${wifi.rssi}dBm)',
+                          '${wifi.rssi} dBm',
                           style: const TextStyle(
                             color: AppColors.textLo,
                             fontSize: 10.5,
-                            fontFamily: 'monospace',
                           ),
                         ),
                     ],
                   ),
                 ),
-                if (st.canForgetWifi)
+                if (st.canProvision)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          _editingDevice = st.boundDeviceId;
+                          _editWifi = !showNetworks;
+                        });
+                        if (!showNetworks && !st.wifiScanning) {
+                          st.triggerWifiScan();
+                        }
+                      },
+                      icon: Icon(
+                        showNetworks
+                            ? Icons.expand_less_rounded
+                            : Icons.swap_horiz_rounded,
+                        size: 18,
+                      ),
+                      label: Text(
+                        showNetworks
+                            ? (zh ? '收起网络' : 'Done')
+                            : (zh ? '更换网络' : 'Change network'),
+                      ),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.cyan,
+                      ),
+                    ),
+                  ),
+                if (showNetworks && wifi.ip.isNotEmpty)
+                  SelectableText(
+                    'IP  ${wifi.ip}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textLo,
+                    ),
+                  ),
+                if (st.canForgetWifi && showNetworks)
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton.icon(
@@ -473,124 +530,134 @@ class _DeviceScreenState extends State<DeviceScreen> {
                   ),
                 const SizedBox(height: 10),
               ],
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: st.wifiScanning ? null : st.triggerWifiScan,
+              if (st.canProvision && showNetworks) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: st.wifiScanning ? null : st.triggerWifiScan,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.textHi,
+                          side: const BorderSide(color: AppColors.border),
+                          backgroundColor: AppColors.surfaceHi,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                        ),
+                        icon: st.wifiScanning
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.refresh_rounded,
+                                size: 17,
+                                color: AppColors.cyan,
+                              ),
+                        label: Text(
+                          s.scanWifi,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => _showManualWifiDialog(context),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: AppColors.textHi,
                         side: const BorderSide(color: AppColors.border),
-                        backgroundColor: AppColors.surfaceHi,
-                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(11),
                         ),
                       ),
-                      icon: st.wifiScanning
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(
-                              Icons.refresh_rounded,
-                              size: 17,
-                              color: AppColors.cyan,
-                            ),
+                      icon: const Icon(Icons.edit_outlined, size: 16),
                       label: Text(
-                        s.scanWifi,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                        ),
+                        zh ? '手动输入' : 'Manual',
+                        style: const TextStyle(fontSize: 12),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: () => _showManualWifiDialog(context),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.textHi,
-                      side: const BorderSide(color: AppColors.border),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(11),
-                      ),
+                  ],
+                ),
+                if (st.wifiScanResults.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: AppColors.bg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.border),
                     ),
-                    icon: const Icon(Icons.edit_outlined, size: 16),
-                    label: Text(
-                      zh ? '手动输入' : 'Manual',
-                      style: const TextStyle(fontSize: 12),
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < st.wifiScanResults.length; i++) ...[
+                          if (i > 0) const Divider(height: 1),
+                          _WifiRow(
+                            net: st.wifiScanResults[i],
+                            connected:
+                                wifi.state == WifiConnState.connected &&
+                                wifi.ssid == st.wifiScanResults[i].ssid,
+                            onTap: () => _showWifiPasswordDialog(
+                              context,
+                              st.wifiScanResults[i].ssid,
+                              secured: st.wifiScanResults[i].secured,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                 ],
-              ),
-              if (st.wifiScanResults.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  decoration: BoxDecoration(
-                    color: AppColors.bg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.border),
+                if (st.savedHotspots.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    s.savedHotspots,
+                    style: const TextStyle(
+                      color: AppColors.textLo,
+                      fontSize: 11,
+                    ),
                   ),
-                  child: Column(
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
                     children: [
-                      for (var i = 0; i < st.wifiScanResults.length; i++) ...[
-                        if (i > 0) const Divider(height: 1),
-                        _WifiRow(
-                          net: st.wifiScanResults[i],
-                          connected:
-                              wifi.state == WifiConnState.connected &&
-                              wifi.ssid == st.wifiScanResults[i].ssid,
-                          onTap: () => _showWifiPasswordDialog(
-                            context,
-                            st.wifiScanResults[i].ssid,
-                            secured: st.wifiScanResults[i].secured,
+                      for (final h in st.savedHotspots)
+                        InputChip(
+                          label: Text(
+                            h,
+                            style: const TextStyle(
+                              color: AppColors.textHi,
+                              fontSize: 11.5,
+                            ),
                           ),
+                          backgroundColor: AppColors.surfaceHi,
+                          side: const BorderSide(color: AppColors.border),
+                          deleteIconColor: AppColors.textLo,
+                          onPressed: () => _showWifiPasswordDialog(context, h),
+                          onDeleted: () => st.removeSavedHotspot(h),
                         ),
-                      ],
                     ],
                   ),
-                ),
-              ],
-              if (st.savedHotspots.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Text(
-                  s.savedHotspots,
-                  style: const TextStyle(color: AppColors.textLo, fontSize: 11),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final h in st.savedHotspots)
-                      InputChip(
-                        label: Text(
-                          h,
-                          style: const TextStyle(
-                            color: AppColors.textHi,
-                            fontSize: 11.5,
-                          ),
-                        ),
-                        backgroundColor: AppColors.surfaceHi,
-                        side: const BorderSide(color: AppColors.border),
-                        deleteIconColor: AppColors.textLo,
-                        onPressed: () => _showWifiPasswordDialog(context, h),
-                        onDeleted: () => st.removeSavedHotspot(h),
-                      ),
-                  ],
-                ),
+                ],
               ],
             ],
           ),
         ),
         const SizedBox(height: 12),
-        if (st.canControl && st.synced && !st.testBoard) ...[
+        if (st.canControl &&
+            st.synced &&
+            !st.testBoard &&
+            tel.knobFw.isNotEmpty) ...[
           // 固件 OTA 升级
           _Card(
             child: Column(
@@ -605,18 +672,22 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     color: AppColors.cyan,
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  zh
-                      ? '旋钮 v${tel.knobFw} · 前舱 v${tel.frontFw}'
-                            '${st.hasCampModule ? ' · 车尾盒 v${tel.rearFw}' : ''}'
-                      : 'Knob v${tel.knobFw} · Front v${tel.frontFw}'
-                            '${st.hasCampModule ? ' · Rear v${tel.rearFw}' : ''}',
-                  style: const TextStyle(
-                    color: AppColors.textLo,
-                    fontSize: 11.5,
+                if (tel.frontFw.isNotEmpty ||
+                    (st.hasCampModule && tel.rearFw.isNotEmpty)) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    [
+                      if (tel.frontFw.isNotEmpty)
+                        zh ? '前舱 v${tel.frontFw}' : 'Front v${tel.frontFw}',
+                      if (st.hasCampModule && tel.rearFw.isNotEmpty)
+                        zh ? '车尾盒 v${tel.rearFw}' : 'Rear v${tel.rearFw}',
+                    ].join(' · '),
+                    style: const TextStyle(
+                      color: AppColors.textLo,
+                      fontSize: 11.5,
+                    ),
                   ),
-                ),
+                ],
                 if (ota.phase == OtaPhase.available ||
                     ota.phase == OtaPhase.downloading ||
                     ota.phase == OtaPhase.flashing ||
@@ -765,8 +836,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                               ),
                       ),
                     ),
-                    if (ota.phase == OtaPhase.available ||
-                        (!st.demoMode && st.isConnected)) ...[
+                    if (ota.phase == OtaPhase.available && st.canControl) ...[
                       const SizedBox(width: 8),
                       Expanded(
                         child: FilledButton(
@@ -813,9 +883,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
               ),
               const SizedBox(height: 10),
               Text(
-                st.demoMode
-                    ? (zh ? '演示设备' : 'Demo device')
-                    : st.cloudSetupStatus,
+                st.cloudSetupStatus,
                 style: const TextStyle(color: AppColors.textHi, fontSize: 13),
               ),
               const SizedBox(height: 6),
@@ -902,62 +970,6 @@ class _DeviceScreenState extends State<DeviceScreen> {
           ),
           const SizedBox(height: 12),
         ],
-        // 模拟演示模式开关
-        _Card(
-          borderColor: st.demoMode
-              ? AppColors.cyan.withValues(alpha: 0.6)
-              : AppColors.border,
-          child: Row(
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: (st.demoMode ? AppColors.cyan : AppColors.textLo)
-                      .withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  Icons.science_rounded,
-                  size: 19,
-                  color: st.demoMode ? AppColors.cyan : AppColors.textLo,
-                ),
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      s.demoSwitchTitle,
-                      style: const TextStyle(
-                        color: AppColors.textHi,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      s.demoSwitchSub,
-                      style: const TextStyle(
-                        color: AppColors.textLo,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Switch(
-                value: st.demoMode,
-                onChanged: (v) {
-                  HapticFeedback.selectionClick();
-                  st.setDemoMode(v);
-                },
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
       ],
     );
   }
@@ -1197,12 +1209,14 @@ class _Pill extends StatelessWidget {
 }
 
 class _TelemetryTile extends StatelessWidget {
+  final Widget? leading;
   final String label;
   final String value;
   final IconData icon;
   final Color color;
 
   const _TelemetryTile({
+    this.leading,
     required this.label,
     required this.value,
     required this.icon,
@@ -1220,7 +1234,7 @@ class _TelemetryTile extends StatelessWidget {
       ),
       child: Column(
         children: [
-          Icon(icon, size: 17, color: color),
+          leading ?? Icon(icon, size: 17, color: color),
           const SizedBox(height: 4),
           Text(
             value,

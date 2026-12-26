@@ -12,13 +12,15 @@ Future<void> main() async {
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
   ]);
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.light,
-    statusBarBrightness: Brightness.dark,
-    systemNavigationBarColor: AppColors.surface,
-    systemNavigationBarIconBrightness: Brightness.light,
-  ));
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: AppColors.surface,
+      systemNavigationBarIconBrightness: Brightness.light,
+    ),
+  );
 
   final state = await AppState.create();
   final messengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -32,7 +34,9 @@ Future<void> main() async {
         SnackBar(
           content: Text(msg),
           duration: const Duration(milliseconds: 2200),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
           margin: const EdgeInsets.fromLTRB(14, 0, 14, 10),
         ),
       );
@@ -76,9 +80,8 @@ class _SmartKnobAppState extends State<SmartKnobApp> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!widget.state.demoMode) {
-        widget.state.ble?.tryAutoConnect(widget.state.savedDeviceId);
-      }
+      if (!mounted) return;
+      widget.state.ble?.tryAutoConnect(widget.state.savedDeviceId);
     });
   }
 

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import '../widgets/device_picker.dart';
+import '../widgets/power_icon.dart';
 import 'ai_voice_screen.dart';
 import 'camp_screen.dart';
 import 'device_screen.dart';
@@ -30,6 +31,8 @@ class _MainShellState extends State<MainShell> {
     super.initState();
     widget.state.onNavigateTab = (idx) {
       if (!mounted) return;
+      FocusManager.instance.primaryFocus?.unfocus();
+      if (widget.state.camp.isMoving) widget.state.stopMotorJog();
       final maxIdx = widget.state.hasCampModule ? 4 : 3;
       setState(() => _tab = _pageId(idx.clamp(0, maxIdx)));
     };
@@ -101,14 +104,14 @@ class _MainShellState extends State<MainShell> {
           ),
         ];
         final safeTab = hasCamp || _tab == 0 ? _tab : _tab - 1;
-        const deviceTabIdx = 4;
-        final bleDot = st.demoMode
-            ? AppColors.cyan
-            : st.canControl
+        final bleDot = st.canControl
             ? AppColors.online
             : st.conn == ConnState.disconnected
             ? AppColors.offline
             : AppColors.amber;
+        final compact =
+            MediaQuery.sizeOf(context).width < 380 ||
+            MediaQuery.textScalerOf(context).scale(12) > 14;
         final bleText = st.linkLabel;
 
         return Scaffold(
@@ -127,51 +130,44 @@ class _MainShellState extends State<MainShell> {
                       letterSpacing: 0.8,
                     ),
                   ),
-                  const SizedBox(width: 5),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 1.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.accent,
-                      borderRadius: BorderRadius.circular(5),
-                    ),
-                    child: Text(
-                      s.proTag,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.2,
+                  if (!compact) ...[
+                    const SizedBox(width: 5),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.accent,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text(
+                        s.proTag,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.2,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
             actions: [
               // 旋钮电量（连接后展示）
               if (st.isConnected &&
-                  MediaQuery.sizeOf(context).width >= 355) ...[
+                  MediaQuery.sizeOf(context).width >= 320) ...[
                 _TopChip(
-                  onTap: () => setState(() => _tab = deviceTabIdx),
+                  onTap: () => showDialPower(context, st),
                   bg: AppColors.surface,
                   border: AppColors.border,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        tel.charging
-                            ? Icons.battery_charging_full_rounded
-                            : Icons.battery_std_rounded,
-                        size: 13,
-                        color: tel.batteryPct == null
-                            ? AppColors.textLo
-                            : tel.batteryPct! < 20
-                            ? AppColors.accent
-                            : AppColors.online,
-                      ),
+                      DialBattery(tel, width: 21, zh: st.zh),
+                      const SizedBox(width: 4),
                       Text(
                         tel.batteryPct == null ? '--' : '${tel.batteryPct}%',
                         style: const TextStyle(
@@ -204,24 +200,36 @@ class _MainShellState extends State<MainShell> {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    Text(
-                      bleText,
-                      style: const TextStyle(
-                        color: AppColors.textHi,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                    if (compact)
+                      Tooltip(
+                        message: bleText,
+                        child: Icon(
+                          Icons.bluetooth_rounded,
+                          size: 17,
+                          color: bleDot,
+                        ),
+                      )
+                    else
+                      Text(
+                        bleText,
+                        style: const TextStyle(
+                          color: AppColors.textHi,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
               const SizedBox(width: 5),
               // 总开关
               _TopChip(
-                onTap: () {
-                  HapticFeedback.mediumImpact();
-                  st.togglePower();
-                },
+                onTap: !st.canControl || !st.synced
+                    ? null
+                    : () {
+                        HapticFeedback.mediumImpact();
+                        st.togglePower();
+                      },
                 bg: st.allDark
                     ? AppColors.surface
                     : AppColors.accent.withValues(alpha: 0.22),
@@ -254,56 +262,7 @@ class _MainShellState extends State<MainShell> {
               const SizedBox(width: 10),
             ],
           ),
-          body: Column(
-            children: [
-              if (st.demoMode)
-                Material(
-                  color: AppColors.cyan.withValues(alpha: 0.14),
-                  child: InkWell(
-                    onTap: () => st.setDemoMode(false),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(
-                            color: AppColors.cyan.withValues(alpha: 0.35),
-                          ),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.science_outlined,
-                            size: 13,
-                            color: AppColors.cyan,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              s.demoBanner,
-                              style: const TextStyle(
-                                color: AppColors.cyan,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              Expanded(
-                child: IndexedStack(index: safeTab, children: pages),
-              ),
-            ],
-          ),
+          body: IndexedStack(index: safeTab, children: pages),
           bottomNavigationBar: Container(
             decoration: const BoxDecoration(
               border: Border(top: BorderSide(color: AppColors.border)),
@@ -314,6 +273,7 @@ class _MainShellState extends State<MainShell> {
               indicatorColor: AppColors.accent.withValues(alpha: 0.18),
               selectedIndex: safeTab,
               onDestinationSelected: (i) {
+                FocusManager.instance.primaryFocus?.unfocus();
                 HapticFeedback.selectionClick();
                 if (st.camp.isMoving) st.stopMotorJog();
                 setState(() => _tab = _pageId(i));
@@ -329,7 +289,7 @@ class _MainShellState extends State<MainShell> {
 }
 
 class _TopChip extends StatelessWidget {
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final Color bg;
   final Color border;
   final EdgeInsetsGeometry padding;
@@ -345,21 +305,25 @@ class _TopChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        onTap: onTap,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Material(
+        color: bg,
         borderRadius: BorderRadius.circular(999),
-        child: Container(
-          constraints: const BoxConstraints(minWidth: 42, minHeight: 42),
-          alignment: Alignment.center,
-          padding: padding,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: border),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(999),
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            alignment: Alignment.center,
+
+            padding: padding,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: border),
+            ),
+            child: child,
           ),
-          child: child,
         ),
       ),
     );

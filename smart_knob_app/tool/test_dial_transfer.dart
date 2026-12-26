@@ -40,7 +40,7 @@ Future<void> main() async {
 
   final oldWrite = Completer<void>();
   transfer.start(4, () => oldWrite.future);
-  transfer.cancel(); // Disconnect / Demo switch / owner disposal.
+  transfer.cancel(); // Disconnect / owner disposal.
   transfer.acknowledge(4);
   expect(transfer.pendingDialId == null, 'Cancel clears pending');
   expect(results.length == 1, 'A canceled request cannot confirm');

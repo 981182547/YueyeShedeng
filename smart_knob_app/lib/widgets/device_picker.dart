@@ -35,7 +35,7 @@ class _DeviceSheetState extends State<_DeviceSheet> {
     _ble?.onScanUpdate = () {
       if (mounted) setState(() {});
     };
-    if (!widget.state.demoMode) _scan();
+    _scan();
   }
 
   @override
@@ -58,7 +58,8 @@ class _DeviceSheetState extends State<_DeviceSheet> {
     final s = st.s;
     final ble = _ble;
 
-    final list = [...(ble?.scanResults ?? <ScanResult>[])]..sort((a, b) {
+    final list = [...(ble?.scanResults ?? <ScanResult>[])]
+      ..sort((a, b) {
         final pa = BleManager.isSupportedDevice(a) ? 0 : 1;
         final pb = BleManager.isSupportedDevice(b) ? 0 : 1;
         if (pa != pb) return pa - pb;
@@ -86,14 +87,16 @@ class _DeviceSheetState extends State<_DeviceSheet> {
                   ),
                 ),
                 const Spacer(),
-                if (ble != null && ble.isConnected && !st.demoMode)
+                if (ble != null && ble.isConnected)
                   TextButton(
                     onPressed: () {
                       ble.disconnect();
                       Navigator.pop(context);
                     },
-                    child: Text(s.disconnect,
-                        style: const TextStyle(color: AppColors.accent)),
+                    child: Text(
+                      s.disconnect,
+                      style: const TextStyle(color: AppColors.accent),
+                    ),
                   ),
                 if (_scanning)
                   const SizedBox(
@@ -106,117 +109,12 @@ class _DeviceSheetState extends State<_DeviceSheet> {
                     icon: const Icon(Icons.refresh),
                     tooltip: s.rescan,
                     onPressed: () {
-                      if (st.demoMode) st.setDemoMode(false);
                       _scan();
                     },
                   ),
               ],
             ),
             const SizedBox(height: 6),
-            // 快捷演示设备入口（支持一键切换「纯射灯」与「全套露营」两种客户演示）
-            Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              decoration: BoxDecoration(
-                color: AppColors.cyan.withValues(alpha: 0.10),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: st.demoMode
-                      ? AppColors.cyan
-                      : AppColors.cyan.withValues(alpha: 0.35),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.play_circle_fill,
-                          color: AppColors.cyan, size: 19),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          st.zh
-                              ? '模拟演示入口（无需硬件）'
-                              : 'Virtual Demo (No Hardware Needed)',
-                          style: const TextStyle(
-                            color: AppColors.textHi,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () {
-                            st.setDemoMode(true, withCamp: false);
-                            Navigator.pop(context);
-                          },
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.textHi,
-                            backgroundColor: st.demoMode && !st.hasCampModule
-                                ? AppColors.cyan.withValues(alpha: 0.22)
-                                : AppColors.surface,
-                            side: BorderSide(
-                              color: st.demoMode && !st.hasCampModule
-                                  ? AppColors.cyan
-                                  : AppColors.border,
-                            ),
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                          ),
-                          child: Text(
-                            st.zh ? '纯射灯版 (4 Tab)' : 'Lights Only (4-Tab)',
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () {
-                            st.setDemoMode(true, withCamp: true);
-                            Navigator.pop(context);
-                          },
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.textHi,
-                            backgroundColor: st.demoMode && st.hasCampModule
-                                ? AppColors.cyan.withValues(alpha: 0.22)
-                                : AppColors.surface,
-                            side: BorderSide(
-                              color: st.demoMode && st.hasCampModule
-                                  ? AppColors.cyan
-                                  : AppColors.border,
-                            ),
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                          ),
-                          child: Text(
-                            st.zh ? '射灯+露营版 (5 Tab)' : 'Lights + Camp (5-Tab)',
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
             ConstrainedBox(
               constraints: BoxConstraints(
                 maxHeight: MediaQuery.of(context).size.height * 0.45,
@@ -228,7 +126,9 @@ class _DeviceSheetState extends State<_DeviceSheet> {
                         _scanning ? s.scanningShort : s.noDeviceFound,
                         textAlign: TextAlign.center,
                         style: const TextStyle(
-                            color: AppColors.textLo, fontSize: 13),
+                          color: AppColors.textLo,
+                          fontSize: 13,
+                        ),
                       ),
                     )
                   : ListView.separated(
@@ -249,8 +149,8 @@ class _DeviceSheetState extends State<_DeviceSheet> {
     final ours = BleManager.isSupportedDevice(r);
     final name = r.device.platformName.isEmpty
         ? (r.advertisementData.advName.isEmpty
-            ? s.unknownDevice as String
-            : r.advertisementData.advName)
+              ? s.unknownDevice as String
+              : r.advertisementData.advName)
         : r.device.platformName;
 
     return ListTile(
@@ -288,7 +188,6 @@ class _DeviceSheetState extends State<_DeviceSheet> {
         style: const TextStyle(fontSize: 11.5, color: AppColors.textLo),
       ),
       onTap: () {
-        if (st.demoMode) st.setDemoMode(false);
         Navigator.pop(context);
         st.ble?.connectTo(r.device);
       },

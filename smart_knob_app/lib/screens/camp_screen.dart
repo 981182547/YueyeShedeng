@@ -38,8 +38,11 @@ class CampScreen extends StatelessWidget {
           ),
           child: Row(
             children: [
-              const Icon(Icons.verified_user_rounded,
-                  size: 17, color: AppColors.cyan),
+              const Icon(
+                Icons.verified_user_rounded,
+                size: 17,
+                color: AppColors.cyan,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -56,60 +59,49 @@ class CampScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 10),
-        // 驻车互锁状态 + 车尾链路 + 电瓶电压
+        // 驻车互锁状态 + 车尾链路 + 电瓶状态
         Row(
           children: [
             Expanded(
-              child: GestureDetector(
-                onTap: state.demoMode ? state.toggleDemoParked : null,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: (camp.parked ? AppColors.online : AppColors.accent)
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
                     color: (camp.parked ? AppColors.online : AppColors.accent)
-                        .withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: (camp.parked ? AppColors.online : AppColors.accent)
-                          .withValues(alpha: 0.55),
+                        .withValues(alpha: 0.55),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      camp.parked
+                          ? Icons.local_parking_rounded
+                          : Icons.lock_rounded,
+                      size: 17,
+                      color: camp.parked ? AppColors.online : AppColors.accent,
                     ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        camp.parked
-                            ? Icons.local_parking_rounded
-                            : Icons.lock_rounded,
-                        size: 17,
-                        color: camp.parked ? AppColors.online : AppColors.accent,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          camp.parked ? s.campParked : s.campDrivingLocked,
-                          style: TextStyle(
-                            color:
-                                camp.parked ? AppColors.online : AppColors.accent,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        state.parkStatus,
+                        style: TextStyle(
+                          color: camp.parked
+                              ? AppColors.online
+                              : AppColors.accent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
                         ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      if (state.demoMode)
-                        Icon(
-                          Icons.swap_horiz_rounded,
-                          size: 14,
-                          color: (camp.parked
-                                  ? AppColors.online
-                                  : AppColors.accent)
-                              .withValues(alpha: 0.8),
-                        ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -129,15 +121,21 @@ class CampScreen extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    Icons.battery_charging_full_rounded,
+                    Icons.car_repair_rounded,
                     size: 16,
-                    color: tel.vehicleVolts == null ? AppColors.textLo : tel.lowMotorBattery
+                    color: tel.vehicleVolts == null
+                        ? AppColors.textLo
+                        : tel.lowMotorBattery
                         ? AppColors.amber
                         : AppColors.online,
                   ),
                   const SizedBox(width: 4),
                   Text(
-                    tel.vehicleVolts == null ? '--' : '${tel.vehicleVolts!.toStringAsFixed(1)}V',
+                    tel.vehicleVolts == null
+                        ? '--'
+                        : tel.lowMotorBattery
+                        ? (zh ? '偏低' : 'Low')
+                        : (zh ? '正常' : 'OK'),
                     style: TextStyle(
                       color: tel.lowMotorBattery
                           ? AppColors.amber
@@ -163,13 +161,19 @@ class CampScreen extends StatelessWidget {
             ),
             child: Row(
               children: [
-                const Icon(Icons.warning_amber_rounded,
-                    size: 16, color: AppColors.amber),
+                const Icon(
+                  Icons.warning_amber_rounded,
+                  size: 16,
+                  color: AppColors.amber,
+                ),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
                     s.campLowVoltWarn,
-                    style: const TextStyle(color: AppColors.amber, fontSize: 11.5),
+                    style: const TextStyle(
+                      color: AppColors.amber,
+                      fontSize: 11.5,
+                    ),
                   ),
                 ),
               ],
@@ -217,7 +221,9 @@ class CampScreen extends StatelessWidget {
             color: AppColors.surface,
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-                      color: !tel.hasAttitude ? AppColors.border : levelOk
+              color: !tel.hasAttitude
+                  ? AppColors.border
+                  : levelOk
                   ? AppColors.border
                   : AppColors.amber.withValues(alpha: 0.55),
             ),
@@ -253,13 +259,21 @@ class CampScreen extends StatelessWidget {
                           ),
                         ),
                         TextButton(
-                          onPressed: state.canControl && state.instrument.supported &&
-                              !state.instrument.busy && tel.hasAttitude ? () {
-                            HapticFeedback.selectionClick();
-                            state.calibrateImu();
-                          } : null,
-                          child: Text(state.instrument.busy ?
-                              (zh ? '调平中' : 'Measuring') : s.calibrateImu),
+                          onPressed:
+                              state.canControl &&
+                                  state.instrument.supported &&
+                                  !state.instrument.busy &&
+                                  tel.hasAttitude
+                              ? () {
+                                  HapticFeedback.selectionClick();
+                                  state.calibrateImu();
+                                }
+                              : null,
+                          child: Text(
+                            state.instrument.busy
+                                ? (zh ? '调平中' : 'Measuring')
+                                : s.calibrateImu,
+                          ),
                         ),
                       ],
                     ),
@@ -268,7 +282,11 @@ class CampScreen extends StatelessWidget {
                       '${s.rollLabel} ${tel.rollDeg?.toStringAsFixed(1) ?? '--'}°   ·   '
                       '${s.pitchLabel} ${tel.pitchDeg?.toStringAsFixed(1) ?? '--'}°',
                       style: TextStyle(
-                        color: !tel.hasAttitude ? AppColors.textLo : levelOk ? AppColors.online : AppColors.amber,
+                        color: !tel.hasAttitude
+                            ? AppColors.textLo
+                            : levelOk
+                            ? AppColors.online
+                            : AppColors.amber,
                         fontSize: 12.5,
                         fontWeight: FontWeight.w800,
                         fontFeatures: const [FontFeature.tabularFigures()],
@@ -276,7 +294,11 @@ class CampScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      !tel.hasAttitude ? s.attitudeWaiting : levelOk ? s.campLevelOk : s.campLevelWarn,
+                      !tel.hasAttitude
+                          ? s.attitudeWaiting
+                          : levelOk
+                          ? s.campLevelOk
+                          : s.campLevelWarn,
                       style: const TextStyle(
                         color: AppColors.textLo,
                         fontSize: 11,
@@ -303,8 +325,11 @@ class CampScreen extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.wb_twilight_rounded,
-                      size: 17, color: AppColors.amber),
+                  const Icon(
+                    Icons.wb_twilight_rounded,
+                    size: 17,
+                    color: AppColors.amber,
+                  ),
                   const SizedBox(width: 7),
                   Text(
                     s.campLightQuick,
@@ -324,7 +349,8 @@ class CampScreen extends StatelessWidget {
                       icon: Icons.blur_circular,
                       label: s.campLightAmbient,
                       color: AppColors.amber,
-                      onTap: () => state.applyGroups(kGroupsAll, GroupAct.ambient),
+                      onTap: () =>
+                          state.applyGroups(kGroupsAll, GroupAct.ambient),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -443,7 +469,10 @@ class _MotorChannelCard extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 3.5,
+                ),
                 decoration: BoxDecoration(
                   color: statusColor.withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(999),
@@ -467,8 +496,10 @@ class _MotorChannelCard extends StatelessWidget {
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(999),
                     child: LinearProgressIndicator(
-                      value: (camp.runSeconds / CampState.maxSafeSeconds)
-                          .clamp(0.05, 1.0),
+                      value: (camp.runSeconds / CampState.maxSafeSeconds).clamp(
+                        0.05,
+                        1.0,
+                      ),
                       minHeight: 5,
                       backgroundColor: AppColors.surfaceHi,
                       color: opening ? channel.accent : AppColors.amber,
@@ -498,7 +529,7 @@ class _MotorChannelCard extends StatelessWidget {
                   icon: Icons.unfold_more_rounded,
                   color: channel.accent,
                   active: opening,
-                  enabled: camp.parked,
+                  enabled: state.canJog,
                   onPressStart: () {
                     HapticFeedback.mediumImpact();
                     state.startMotorJog(channel.id, CampMotorDir.open);
@@ -513,7 +544,7 @@ class _MotorChannelCard extends StatelessWidget {
                   icon: Icons.unfold_less_rounded,
                   color: AppColors.amber,
                   active: closing,
-                  enabled: camp.parked,
+                  enabled: state.canJog,
                   onPressStart: () {
                     HapticFeedback.mediumImpact();
                     state.startMotorJog(channel.id, CampMotorDir.close);
@@ -579,11 +610,7 @@ class _HoldJogButton extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                icon,
-                size: 18,
-                color: active ? Colors.white : color,
-              ),
+              Icon(icon, size: 18, color: active ? Colors.white : color),
               const SizedBox(width: 6),
               Text(
                 label,

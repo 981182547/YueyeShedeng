@@ -6,7 +6,6 @@ import '../models/knob_models.dart';
 /// 对接 Python FastAPI 后台的轻量 HTTP 客户端。
 ///
 /// 直接复用标准库 dart:io HttpClient，不引入额外第三方网络依赖。
-/// 后端未部署或处于「模拟演示模式」时由 AppState 自动接管本地演示数据。
 class CloudApi {
   // One product endpoint; customers never enter a server URL or shared secret.
   static const productUrl = String.fromEnvironment(
@@ -102,6 +101,24 @@ class CloudApi {
       memorySummaryZh: (d['memory_zh'] as String?) ?? '',
       memorySummaryEn: (d['memory_en'] as String?) ?? '',
     );
+  }
+
+  Future<Set<String>> availableTones() async {
+    final json = await _request(
+      'GET',
+      '/api/v1/voice/voices',
+      timeout: const Duration(seconds: 4),
+    );
+    final items = json['voices'] as List;
+    final ids = items
+        .whereType<Map>()
+        .map((e) => e['id'])
+        .whereType<String>()
+        .toSet();
+    if (!kVoiceTones.any((t) => ids.contains(t.id))) {
+      throw const FormatException('No compatible voices');
+    }
+    return ids;
   }
 
   /// 同步 AI 角色 / 音色 / 记忆设置：PUT /api/v1/devices/{id}/ai-config

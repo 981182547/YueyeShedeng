@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/knob_models.dart';
-import '../models/lamp.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 
@@ -28,10 +27,36 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
 
   Future<void> _sendChat() async {
     final text = _chatCtrl.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || !state.canSendVoiceText) return;
     _chatCtrl.clear();
     FocusScope.of(context).unfocus();
     await state.sendVoiceText(text);
+  }
+
+  Future<void> _choose(bool voice) async {
+    final id = state.boundDeviceId;
+    final value = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (_) => _SoundPicker(state: state, voice: voice),
+    );
+    if (!mounted) return;
+    if (state.playingToneId != null) await state.stopSpeech();
+    if (!mounted ||
+        value == null ||
+        state.boundDeviceId != id ||
+        !state.canEditVoice) {
+      return;
+    }
+    if (voice && value != state.aiToneId) state.updateAiSettings(toneId: value);
+    if (!voice && value != state.aiRoleId) {
+      state.updateAiSettings(roleId: value);
+    }
   }
 
   @override
@@ -39,30 +64,50 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
     final s = state.s;
     final zh = state.zh;
     final q = state.aiQuota;
-    final onlineAi =
-        state.aiEnabled && (state.demoMode || state.hardwareVoiceOnline);
+    final onlineAi = state.aiEnabled && state.hardwareVoiceOnline;
 
+    final tone = kVoiceTones.firstWhere(
+      (t) => t.id == state.aiToneId,
+      orElse: () => kVoiceTones.first,
+    );
+    final role = kAiRoles.firstWhere(
+      (r) => r.id == state.aiRoleId,
+      orElse: () => kAiRoles.first,
+    );
+    final fls = state.telemetry.knobFw.toLowerCase().startsWith('fls32');
+    final live = onlineAi && state.canControl;
+    final wake = state.wakeStatus;
+    final supportsWake = fls && live && wake.isNotEmpty;
+    final muted = state.instrument.value(2) == 0;
+    final ready =
+        wake == tone.id && !state.aiConfigPending && !state.aiConfigDiverged;
+    final wakeInfo = muted
+        ? (zh ? '圆屏静音，调高音量即可听到回复' : 'Raise dial volume to hear replies')
+        : state.aiConfigDiverged
+        ? (zh ? '等待云端确认音色' : 'Waiting for cloud confirmation')
+        : wake == 'legacy'
+        ? (zh ? '更新语音服务后可同步唤醒音色' : 'Update the server for matching wake audio')
+        : wake == 'error'
+        ? (zh ? '唤醒音下载失败，暂用提示音' : 'Wake audio unavailable. Using a chime.')
+        : ready
+        ? (zh ? '唤醒和对话已使用同一音色' : 'Wake and chat voices match')
+        : (zh ? '正在准备唤醒音，暂用提示音' : 'Preparing wake voice. Using a chime.');
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
       children: [
-        // 端云双模总开关卡片
         Container(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.fromLTRB(16, 13, 16, 10),
           decoration: BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(22),
             border: Border.all(
-              color: state.aiEnabled
-                  ? AppColors.cyan.withValues(alpha: 0.45)
-                  : AppColors.border,
+              color: (live ? AppColors.cyan : AppColors.border).withValues(
+                alpha: live ? .36 : 1,
+              ),
             ),
-            gradient: LinearGradient(
+            gradient: const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [
-                AppColors.cyan.withValues(alpha: state.aiEnabled ? 0.14 : 0.04),
-                AppColors.surface,
-              ],
+              colors: [Color(0xff122b3b), Color(0xff141b28), AppColors.surface],
             ),
           ),
           child: Column(
@@ -70,76 +115,123 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
             children: [
               Row(
                 children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: AppColors.cyan.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(
-                      Icons.graphic_eq_rounded,
-                      color: AppColors.cyan,
-                      size: 22,
-                    ),
+                  const Icon(
+                    Icons.graphic_eq_rounded,
+                    size: 30,
+                    color: AppColors.cyan,
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          s.aiOnlineTitle,
+                          fls ? (zh ? '小北同学' : 'Xiaobei') : s.aiOnlineTitle,
                           style: const TextStyle(
-                            color: AppColors.textHi,
-                            fontSize: 15,
+                            fontSize: 19,
                             fontWeight: FontWeight.w800,
+                            color: AppColors.textHi,
                           ),
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 3),
                         Text(
-                          s.aiOnlineSub,
-                          style: const TextStyle(
-                            color: AppColors.textLo,
-                            fontSize: 11.5,
+                          !state.isConnected
+                              ? (zh ? '请先连接圆屏' : 'Connect your dial')
+                              : !state.aiEnabled
+                              ? (zh ? '语音已关闭' : 'Voice off')
+                              : live
+                              ? (zh ? '圆屏语音在线' : 'Voice online')
+                              : (zh ? '语音未连接' : 'Voice offline'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: live ? AppColors.online : AppColors.textLo,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  Switch(
+                  Switch.adaptive(
                     value: state.aiEnabled,
-                    onChanged: (v) => state.updateAiSettings(enabled: v),
+                    activeTrackColor: AppColors.online,
+                    onChanged: state.canEditVoice
+                        ? (v) => state.updateAiSettings(enabled: v)
+                        : null,
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  _Badge(
-                    icon: Icons.record_voice_over_rounded,
-                    text: s.wakeupWords,
-                    color: AppColors.cyan,
-                  ),
-                  _Badge(
-                    icon: onlineAi
-                        ? Icons.cloud_done_rounded
-                        : Icons.memory_rounded,
-                    text: !state.aiEnabled
-                        ? (zh ? '语音已关闭' : 'Voice disabled')
-                        : onlineAi
-                        ? (zh ? '圆屏语音在线' : 'Device voice online')
-                        : (zh ? '圆屏语音未连接' : 'Device voice offline'),
-                    color: onlineAi ? AppColors.online : AppColors.amber,
-                  ),
-                ],
+              const SizedBox(height: 8),
+              Text(
+                fls
+                    ? (zh
+                          ? '喊「小北同学」唤醒，说「拜拜」退出'
+                          : 'Say “Xiao Bei Tong Xue” to start. Say goodbye to exit.')
+                    : s.aiOnlineSub,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: Color(0xffadbdcf),
+                ),
               ),
+              if (supportsWake || (muted && live))
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Row(
+                    children: [
+                      Icon(
+                        muted
+                            ? Icons.volume_off_rounded
+                            : ready
+                            ? Icons.check_circle_rounded
+                            : Icons.info_outline_rounded,
+                        color: muted || wake == 'error'
+                            ? AppColors.amber
+                            : ready
+                            ? AppColors.online
+                            : AppColors.cyan,
+                        size: 15,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          wakeInfo,
+                          style: const TextStyle(
+                            color: AppColors.textHi,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      if (wake == 'error' &&
+                          state.canEditVoice &&
+                          !state.aiConfigPending)
+                        TextButton(
+                          onPressed: () => state.updateAiSettings(),
+                          child: Text(zh ? '重试' : 'Retry'),
+                        ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 10),
+              const Divider(height: 1, color: Color(0xff2b3b4c)),
+              _ChoiceLink(
+                icon: Icons.multitrack_audio_rounded,
+                ink: AppColors.cyan,
+                title: zh ? '音色' : 'Voice',
+                value: tone.name(zh),
+                onTap: () => _choose(true),
+              ),
+              _ChoiceLink(
+                icon: role.icon,
+                ink: role.color,
+                title: zh ? '角色' : 'Persona',
+                value: role.name(zh),
+                onTap: () => _choose(false),
+              ),
+              if (state.canControl && state.instrument.value(2) != null)
+                _DialVolume(state: state),
             ],
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         if (state.aiConfigPending || state.aiConfigDiverged)
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -172,82 +264,39 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
               Row(
                 children: [
                   const Icon(
-                    Icons.mic_rounded,
-                    size: 17,
-                    color: AppColors.accent,
+                    Icons.forum_outlined,
+                    size: 19,
+                    color: AppColors.cyan,
                   ),
-                  const SizedBox(width: 7),
-                  Text(
-                    s.quickVoiceTest,
-                    style: const TextStyle(
-                      color: AppColors.textHi,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      zh ? '对话' : 'Chat',
+                      style: const TextStyle(
+                        color: AppColors.textHi,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  _VoiceChip(
-                    label: zh ? '进营地只留氛围灯' : 'Camp ambient only',
-                    onTap: () => state.runShortcut(
-                      zh ? '“进营地了只留氛围灯”' : '“Camp mode, ambient only”',
-                      () => state.applyGroups(kGroupsAll, GroupAct.ambient),
-                      zh
-                          ? '好的，已切换全部 8 组为暖黄氛围灯。'
-                          : 'Done. Switched all 8 groups to amber ambient.',
-                    ),
-                  ),
-                  _VoiceChip(
-                    label: zh ? '白光亮度 50%' : 'White brightness 50%',
-                    onTap: () => state.runShortcut(
-                      zh ? '白光亮度调到50%' : 'Set white brightness 50%',
-                      () => state.setBrightness(50, commit: true),
-                      zh ? '白光亮度已调至 50%。' : 'White brightness set to 50%.',
-                    ),
-                  ),
-                  _VoiceChip(
-                    label: zh ? '打开娱乐模式' : 'Start party mode',
-                    onTap: () => state.runShortcut(
-                      zh ? '“打开娱乐模式”' : '“Enable party mode”',
-                      () {
-                        if (!state.party) state.toggleParty();
-                      },
-                      zh
-                          ? '娱乐模式已启动，8 组射灯轮流爆闪！'
-                          : 'Party mode active across all 8 groups!',
-                    ),
-                  ),
-                  _VoiceChip(
-                    label: zh ? '全部关闭' : 'Turn all off',
-                    onTap: () => state.runShortcut(
-                      zh ? '“把射灯全关了”' : '“Turn off all lights”',
-                      state.allOff,
-                      zh ? '已关闭全部外置射灯。' : 'All external lights turned off.',
-                    ),
-                  ),
-                  if (state.hasCampModule)
-                    _VoiceChip(
-                      label: zh ? '打开帐篷控制' : 'Open camp gear',
-                      onTap: () => state.runShortcut(
-                        zh ? '“准备展开车顶帐篷”' : '“Open roof tent controls”',
-                        () => state.onNavigateTab?.call(1),
-                        zh ? '已切至露营控制页，请确认周围无障碍物后长按操作。' : 'Switched to Camp tab — check clearance and hold to jog.',
+                  if (state.voiceActive)
+                    Text(
+                      zh ? '圆屏对话中' : 'On dial',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.online,
                       ),
                     ),
                 ],
               ),
-              const SizedBox(height: 10),
-              // 真实联调输入框（非 Demo 时直连 FastAPI /api/v1/voice/chat 测试多轮记忆）
+              const SizedBox(height: 12),
+
               Row(
                 children: [
                   Expanded(
                     child: TextField(
                       controller: _chatCtrl,
+                      textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _sendChat(),
                       style: const TextStyle(
                         color: AppColors.textHi,
@@ -275,14 +324,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   ),
                   const SizedBox(width: 8),
                   FilledButton(
-                    onPressed:
-                        state.voiceBusy ||
-                            state.voiceActive ||
-                            !state.aiEnabled ||
-                            state.aiConfigPending ||
-                            state.aiConfigDiverged
-                        ? null
-                        : _sendChat,
+                    onPressed: state.canSendVoiceText ? _sendChat : null,
                     style: FilledButton.styleFrom(
                       backgroundColor: AppColors.cyan,
                       foregroundColor: const Color(0xFF0A0C10),
@@ -424,145 +466,72 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        // AI 角色人设 2×2
-        Text(
-          s.aiRoleTitle,
-          style: const TextStyle(
-            color: AppColors.textHi,
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
+        ExpansionTile(
+          key: const PageStorageKey('voice-shortcuts'),
+          tilePadding: const EdgeInsets.symmetric(horizontal: 6),
+          title: Text(
+            s.quickVoiceTest,
+            style: const TextStyle(
+              color: AppColors.textHi,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
           ),
-        ),
-        const SizedBox(height: 10),
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: kAiRoles.length,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            mainAxisExtent: 108,
-          ),
-          itemBuilder: (context, i) {
-            final r = kAiRoles[i];
-            final sel = r.id == state.aiRoleId;
-            return Material(
-              color: sel ? r.color.withValues(alpha: 0.14) : AppColors.surface,
-              borderRadius: BorderRadius.circular(16),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  state.updateAiSettings(roleId: r.id);
-                },
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: sel ? r.color : AppColors.border,
-                      width: sel ? 1.5 : 1,
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(r.icon, size: 19, color: r.color),
-                          const Spacer(),
-                          if (sel)
-                            Icon(Icons.check_circle, size: 16, color: r.color),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        r.name(zh),
-                        style: const TextStyle(
-                          color: AppColors.textHi,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 3),
-                      Expanded(
-                        child: Text(
-                          r.desc(zh),
-                          style: const TextStyle(
-                            color: AppColors.textLo,
-                            fontSize: 10.5,
-                            height: 1.3,
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
+          leading: const Icon(Icons.bolt_rounded, color: AppColors.amber),
+          childrenPadding: const EdgeInsets.only(bottom: 10),
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _VoiceChip(
+                  label: zh ? '进营地只留氛围灯' : 'Camp ambient only',
+                  onTap: () => state.sendVoiceText(
+                    zh ? '进营地了只留氛围灯' : 'Camp mode, ambient only',
                   ),
                 ),
-              ),
-            );
-          },
+                _VoiceChip(
+                  label: zh ? '白光亮度 50%' : 'White brightness 50%',
+                  onTap: () => state.sendVoiceText(
+                    zh ? '白光亮度调到50%' : 'Set white brightness 50%',
+                  ),
+                ),
+                _VoiceChip(
+                  label: zh ? '打开娱乐模式' : 'Start party mode',
+                  onTap: () =>
+                      state.sendVoiceText(zh ? '打开娱乐模式' : 'Enable party mode'),
+                ),
+                _VoiceChip(
+                  label: zh ? '全部关闭' : 'Turn all off',
+                  onTap: () => state.sendVoiceText(
+                    zh ? '把射灯全关了' : 'Turn off all lights',
+                  ),
+                ),
+                if (state.hasCampModule)
+                  _VoiceChip(
+                    label: zh ? '打开帐篷控制' : 'Open camp gear',
+                    onTap: () => state.sendVoiceText(
+                      zh ? '打开帐篷控制页面' : 'Open roof tent controls',
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ),
-        const SizedBox(height: 16),
         // 播报音色
         SwitchListTile.adaptive(
           contentPadding: EdgeInsets.zero,
           title: Text(
-            zh ? '自动播报 AI 回复' : 'Speak AI replies',
+            zh ? '手机自动朗读' : 'Speak AI replies',
             style: const TextStyle(color: AppColors.textHi, fontSize: 13),
           ),
           subtitle: Text(
-            zh ? '由手机播放，使用下方选定音色' : 'Play on phone with your selected voice',
+            zh ? '只影响手机，圆屏音量独立调节' : 'Dial volume is independent',
             style: const TextStyle(color: AppColors.textLo, fontSize: 11),
           ),
+          activeTrackColor: AppColors.online,
           value: state.autoSpeak,
           onChanged: state.setAutoSpeak,
-        ),
-        Text(
-          s.aiToneTitle,
-          style: const TextStyle(
-            color: AppColors.textHi,
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Container(
-          decoration: BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.border),
-          ),
-          child: Column(
-            children: [
-              for (var i = 0; i < kVoiceTones.length; i++) ...[
-                if (i > 0) const Divider(height: 1),
-                _ToneRow(
-                  tone: kVoiceTones[i],
-                  zh: zh,
-                  selected: state.aiToneId == kVoiceTones[i].id,
-                  playing: state.playingToneId == kVoiceTones[i].id,
-                  loading:
-                      state.playingToneId == kVoiceTones[i].id &&
-                      state.speechLoading,
-                  previewLabel: s.previewTone,
-                  stopLabel: s.stopPreview,
-                  onSelect: () {
-                    HapticFeedback.selectionClick();
-                    state.updateAiSettings(toneId: kVoiceTones[i].id);
-                  },
-                  onTogglePreview: () {
-                    HapticFeedback.selectionClick();
-                    state.toggleTonePreview(kVoiceTones[i].id);
-                  },
-                ),
-              ],
-            ],
-          ),
         ),
         const SizedBox(height: 14),
         // 长期对话记忆
@@ -607,8 +576,11 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                     ),
                   ),
                   Switch(
+                    activeTrackColor: AppColors.online,
                     value: q.longTermMemory,
-                    onChanged: (v) => state.updateAiSettings(longTermMemory: v),
+                    onChanged: state.canEditVoice
+                        ? (v) => state.updateAiSettings(longTermMemory: v)
+                        : null,
                   ),
                 ],
               ),
@@ -684,7 +656,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                       ),
                     ),
                   ),
-                  if (!state.demoMode && state.canControl)
+                  if (state.canControl)
                     IconButton(
                       tooltip: zh ? '刷新套餐与用量' : 'Refresh plan and usage',
                       onPressed: state.loadingQuota
@@ -938,40 +910,6 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
   }
 }
 
-class _Badge extends StatelessWidget {
-  final IconData icon;
-  final String text;
-  final Color color;
-
-  const _Badge({required this.icon, required this.text, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 4),
-          Text(
-            text,
-            style: TextStyle(
-              color: color,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _VoiceChip extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
@@ -997,135 +935,6 @@ class _VoiceChip extends StatelessWidget {
       backgroundColor: AppColors.surfaceHi,
       side: const BorderSide(color: AppColors.border),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-    );
-  }
-}
-
-class _ToneRow extends StatelessWidget {
-  final VoiceTone tone;
-  final bool zh;
-  final bool selected;
-  final bool playing;
-  final bool loading;
-  final String previewLabel;
-  final String stopLabel;
-  final VoidCallback onSelect;
-  final VoidCallback onTogglePreview;
-
-  const _ToneRow({
-    required this.tone,
-    required this.zh,
-    required this.selected,
-    required this.playing,
-    required this.loading,
-    required this.previewLabel,
-    required this.stopLabel,
-    required this.onSelect,
-    required this.onTogglePreview,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onSelect,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        child: Row(
-          children: [
-            Icon(
-              selected ? Icons.radio_button_checked : Icons.radio_button_off,
-              size: 19,
-              color: selected ? AppColors.cyan : AppColors.textLo,
-            ),
-            const SizedBox(width: 11),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          tone.name(zh),
-                          style: const TextStyle(
-                            color: AppColors.textHi,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceHi,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Text(
-                          tone.langTag,
-                          style: const TextStyle(
-                            color: AppColors.textLo,
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    tone.sample(zh),
-                    style: const TextStyle(
-                      color: AppColors.textLo,
-                      fontSize: 11,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            TextButton.icon(
-              onPressed: onTogglePreview,
-              style: TextButton.styleFrom(
-                backgroundColor: playing
-                    ? AppColors.cyan.withValues(alpha: 0.2)
-                    : AppColors.surfaceHi,
-                foregroundColor: playing ? AppColors.cyan : AppColors.textHi,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              icon: loading
-                  ? const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : Icon(
-                      playing ? Icons.stop_rounded : Icons.volume_up_rounded,
-                      size: 15,
-                    ),
-              label: Text(
-                playing ? stopLabel : previewLabel,
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -1261,6 +1070,464 @@ class _PlanCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _DialVolume extends StatefulWidget {
+  const _DialVolume({required this.state});
+  final AppState state;
+  @override
+  State<_DialVolume> createState() => _DialVolumeState();
+}
+
+class _DialVolumeState extends State<_DialVolume> {
+  double? drag;
+  @override
+  Widget build(BuildContext context) {
+    final st = widget.state;
+    final level = drag ?? (st.instrument.value(2) ?? 0).toDouble();
+    return Row(
+      children: [
+        Icon(
+          level == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+          color: level == 0 ? AppColors.amber : AppColors.online,
+          size: 20,
+        ),
+        const SizedBox(width: 8),
+        Text(
+          st.zh ? '圆屏音量' : 'Dial volume',
+          style: const TextStyle(color: AppColors.textLo, fontSize: 13),
+        ),
+        Expanded(
+          child: Slider(
+            min: 0,
+            max: 100,
+            value: level,
+            activeColor: AppColors.online,
+            semanticFormatterCallback: (v) => '${v.round()}%',
+            onChanged: (x) => setState(() => drag = x),
+            onChangeEnd: (x) {
+              setState(() => drag = null);
+              if (st.canControl) {
+                st.instrument.adjust(2, x.round());
+              }
+            },
+          ),
+        ),
+        Text(
+          '${level.round()}%',
+          style: const TextStyle(
+            color: AppColors.textHi,
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ChoiceLink extends StatelessWidget {
+  const _ChoiceLink({
+    required this.icon,
+    required this.ink,
+    required this.title,
+    required this.value,
+    required this.onTap,
+  });
+  final IconData icon;
+  final Color ink;
+  final String title, value;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Colors.transparent,
+    child: InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 52),
+        child: Row(
+          children: [
+            Icon(icon, color: ink, size: 19),
+            const SizedBox(width: 8),
+            Text(
+              title,
+              style: const TextStyle(color: AppColors.textLo, fontSize: 13),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                value,
+                textAlign: TextAlign.end,
+                style: const TextStyle(
+                  color: AppColors.textHi,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: AppColors.textLo,
+              size: 19,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+// Selection lives in the sheet. Preview, closing and filtering have no BLE or
+// settings side effects. Only the bottom action commits one change.
+class _SoundPicker extends StatefulWidget {
+  const _SoundPicker({required this.state, required this.voice});
+  final AppState state;
+  final bool voice;
+  @override
+  State<_SoundPicker> createState() => _SoundPickerState();
+}
+
+class _SoundPickerState extends State<_SoundPicker> {
+  AppState get st => widget.state;
+  late final String device = st.boundDeviceId;
+  late final String original = widget.voice ? st.aiToneId : st.aiRoleId;
+  late String candidate = original;
+  Set<String>? available;
+  bool failed = false;
+  int category = 0;
+  final scroll = ScrollController();
+  @override
+  void initState() {
+    super.initState();
+    if (widget.voice) _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final voices = await st.availableTones();
+      if (mounted) {
+        setState(() {
+          available = voices;
+          failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          available = kVoiceTones.take(4).map((t) => t.id).toSet();
+          failed = true;
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
+
+  void _select(String id) {
+    if (st.playingToneId != null && st.playingToneId != id) st.stopSpeech();
+    HapticFeedback.selectionClick();
+    setState(() => candidate = id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final voice = widget.voice;
+    return ListenableBuilder(
+      listenable: st,
+      builder: (context, _) {
+        final zh = st.zh;
+        final canSave =
+            st.canEditVoice &&
+            st.boundDeviceId == device &&
+            !st.aiConfigPending &&
+            (!voice || (available?.contains(candidate) ?? false));
+        final selected = voice
+            ? kVoiceTones
+                  .firstWhere(
+                    (t) => t.id == candidate,
+                    orElse: () => kVoiceTones.first,
+                  )
+                  .name(zh)
+            : kAiRoles
+                  .firstWhere(
+                    (r) => r.id == candidate,
+                    orElse: () => kAiRoles.first,
+                  )
+                  .name(zh);
+        final visible = kVoiceTones
+            .where(
+              (t) =>
+                  (available?.contains(t.id) ?? false) &&
+                  switch (category) {
+                    1 => t.female && !t.english,
+                    2 => !t.female && !t.english,
+                    3 => t.english,
+                    _ => true,
+                  },
+            )
+            .toList();
+        final filters = zh
+            ? ['全部', '女声', '男声', '英语']
+            : ['All', 'Female', 'Male', 'EN'];
+        final canPreview =
+            st.canEditVoice &&
+            st.boundDeviceId == device &&
+            !st.voiceActive &&
+            !st.voiceBusy;
+        return SafeArea(
+          top: false,
+          child: SizedBox(
+            height: MediaQuery.sizeOf(context).height * (voice ? .83 : .75),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      height: 4,
+                      width: 36,
+                      decoration: BoxDecoration(
+                        color: AppColors.border,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          voice
+                              ? (zh ? '选择音色' : 'Choose voice')
+                              : (zh ? '对话风格' : 'Choose persona'),
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.textHi,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                        tooltip: zh ? '取消' : 'Cancel',
+                      ),
+                    ],
+                  ),
+                  Text(
+                    !st.canEditVoice || st.boundDeviceId != device
+                        ? (zh
+                              ? '连接圆屏并完成同步后可修改'
+                              : 'Connect and sync the dial to edit.')
+                        : voice
+                        ? (zh
+                              ? '试听由手机播放，确认后同步唤醒和对话音色。'
+                              : 'Preview on your phone. Apply to wake and chat together.')
+                        : (zh
+                              ? '角色决定回复风格，音色保持不变。'
+                              : 'Changes speaking style only.'),
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      height: 1.4,
+                      color: AppColors.textLo,
+                    ),
+                  ),
+                  if (voice) ...[
+                    const SizedBox(height: 12),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (var i = 0; i < filters.length; i++)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 7),
+                              child: ChoiceChip(
+                                showCheckmark: false,
+                                selected: category == i,
+                                selectedColor: AppColors.cyan,
+                                backgroundColor: AppColors.surfaceHi,
+                                side: BorderSide.none,
+                                labelStyle: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: category == i
+                                      ? AppColors.bg
+                                      : AppColors.textHi,
+                                ),
+                                label: Text(filters[i]),
+                                onSelected: (_) {
+                                  if (scroll.hasClients) scroll.jumpTo(0);
+                                  if (st.playingToneId != null) st.stopSpeech();
+                                  setState(() => category = i);
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (failed)
+                      TextButton(
+                        onPressed: _load,
+                        child: Text(
+                          zh
+                              ? '音色列表加载失败，点此重试'
+                              : 'Voice list unavailable. Retry',
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: voice && available == null
+                        ? const Center(child: CircularProgressIndicator())
+                        : ListView.separated(
+                            controller: scroll,
+                            padding: const EdgeInsets.only(bottom: 10),
+                            itemCount: voice ? visible.length : kAiRoles.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: 8),
+                            itemBuilder: (context, i) {
+                              final t = voice ? visible[i] : null;
+                              final r = voice ? null : kAiRoles[i];
+                              final id = t?.id ?? r!.id;
+                              final active = id == candidate;
+                              final playing = id == st.playingToneId;
+                              final ink = r?.color ?? AppColors.cyan;
+                              final name = t?.name(zh) ?? r!.name(zh);
+                              final parts = name.split(' · ');
+                              final info = voice ? parts.first : r!.desc(zh);
+                              return Material(
+                                color: active
+                                    ? ink.withValues(alpha: .11)
+                                    : AppColors.surfaceHi,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                  side: BorderSide(
+                                    color: active ? ink : Colors.transparent,
+                                  ),
+                                ),
+                                child: InkWell(
+                                  onTap: () => _select(id),
+                                  borderRadius: BorderRadius.circular(16),
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      11,
+                                      8,
+                                      11,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          active
+                                              ? Icons.check_circle_rounded
+                                              : (r?.icon ??
+                                                    Icons
+                                                        .radio_button_off_rounded),
+                                          size: 21,
+                                          color: active
+                                              ? ink
+                                              : AppColors.textLo,
+                                        ),
+                                        const SizedBox(width: 11),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                parts.last,
+                                                style: const TextStyle(
+                                                  color: AppColors.textHi,
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 15,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 3),
+                                              Text(
+                                                id == original
+                                                    ? (zh
+                                                          ? '当前 · $info'
+                                                          : 'Current · $info')
+                                                    : info,
+                                                style: const TextStyle(
+                                                  color: Color(0xffadbdcf),
+                                                  fontSize: 12.5,
+                                                  height: 1.38,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (t != null)
+                                          IconButton(
+                                            tooltip: playing
+                                                ? (zh ? '停止试听' : 'Stop preview')
+                                                : "${zh ? '试听' : 'Preview'} ${parts.last}",
+                                            style: IconButton.styleFrom(
+                                              backgroundColor: AppColors.bg,
+                                              foregroundColor: AppColors.cyan,
+                                              minimumSize: const Size(44, 44),
+                                            ),
+                                            onPressed: canPreview || playing
+                                                ? () => st.toggleTonePreview(id)
+                                                : null,
+                                            icon: playing && st.speechLoading
+                                                ? const SizedBox.square(
+                                                    dimension: 18,
+                                                    child:
+                                                        CircularProgressIndicator(
+                                                          strokeWidth: 2,
+                                                        ),
+                                                  )
+                                                : Icon(
+                                                    playing
+                                                        ? Icons.stop_rounded
+                                                        : Icons
+                                                              .play_arrow_rounded,
+                                                  ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton(
+                    onPressed:
+                        canSave &&
+                            candidate != original &&
+                            (!voice || visible.any((t) => t.id == candidate))
+                        ? () => Navigator.of(context).pop(candidate)
+                        : null,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(50),
+                      backgroundColor: AppColors.cyan,
+                      foregroundColor: AppColors.bg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    child: Text(
+                      "${candidate == original ? (zh ? '已使用' : 'Current') : (zh ? '使用' : 'Apply')}  ${selected.split(' · ').last}",
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

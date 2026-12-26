@@ -191,7 +191,7 @@ class CampState {
   static const int maxSafeSeconds = 35;
 
   const CampState({
-    this.parked = true,
+    this.parked = false,
     this.activeCh = -1,
     this.activeDir = CampMotorDir.stop,
     this.limitMask = 0,
@@ -226,6 +226,8 @@ class CampState {
 class KnobTelemetry {
   final int? batteryPct;     // 未收到设备实测值时为 null
   final bool charging;       // Type-C 是否正在充电
+  final String powerSource;
+  final int? batteryMv;
   final int? vehicleBatteryMv; // 前舱电瓶实测电压（mV），未知为 null
   final bool frontBoardLinked; // 车内 S3 <-> 前舱 C3 射灯板是否已连
   final bool rearBoardLinked;  // 车内 S3 <-> 车尾 C3 电机盒是否已连
@@ -240,6 +242,8 @@ class KnobTelemetry {
   const KnobTelemetry({
     this.batteryPct,
     this.charging = false,
+    this.powerSource = '',
+    this.batteryMv,
     this.vehicleBatteryMv,
     this.frontBoardLinked = false,
     this.rearBoardLinked = false,
@@ -247,15 +251,34 @@ class KnobTelemetry {
     this.rollDeg,
     this.pitchDeg,
     this.activeDialId = -1,
-    this.knobFw = '2.0.1',
-    this.frontFw = '2.0.0',
-    this.rearFw = '2.0.0',
+    this.knobFw = '',
+    this.frontFw = '',
+    this.rearFw = '',
   });
 
   double? get vehicleVolts =>
       frontBoardLinked && (vehicleBatteryMv ?? 0) > 0
           ? vehicleBatteryMv! / 1000.0
           : null;
+  static final _rotaryVersion = RegExp(r'^fls32-1\.0\.0-rc(\d+)');
+  bool get rotaryShortcuts {
+    if (!knobFw.startsWith('fls32-')) return false;
+    final rc = _rotaryVersion.firstMatch(knobFw);
+    if (rc != null) return (int.tryParse(rc[1]!) ?? 0) >= 9;
+    return knobFw.startsWith('fls32-1.') && !knobFw.startsWith('fls32-1.0.0-');
+  }
+  String powerLabel(bool zh) {
+    if (charging) return zh ? '充电中' : 'Charging';
+    if (powerSource == 'usb') return zh ? 'USB 已连' : 'USB';
+    if (chargeHint && powerSource == 'rise') return zh ? '疑似充电' : 'Likely charging';
+    return '';
+  }
+
+  bool get chargeHint => charging ||
+      (batteryPct != null && batteryPct! < 100 &&
+       (powerSource == 'usb' || powerSource == 'rise'));
+  IconData get powerIcon => chargeHint
+      ? Icons.battery_charging_full_rounded : Icons.battery_std_rounded;
   bool get lowVehicleBattery => (vehicleVolts ?? double.infinity) < 11.6;
   bool get lowMotorBattery => (vehicleVolts ?? double.infinity) < 11.8;
   bool get hasAttitude => rollDeg != null && pitchDeg != null;
@@ -265,6 +288,8 @@ class KnobTelemetry {
   KnobTelemetry copyWith({
     int? batteryPct,
     bool? charging,
+    String? powerSource,
+    int? batteryMv,
     int? vehicleBatteryMv,
     bool? frontBoardLinked,
     bool? rearBoardLinked,
@@ -280,7 +305,11 @@ class KnobTelemetry {
   }) =>
       KnobTelemetry(
         batteryPct: clearBattery ? null : batteryPct ?? this.batteryPct,
-        charging: charging ?? this.charging,
+        charging: charging ?? (clearBattery ? false : this.charging),
+        powerSource: powerSource ?? (clearBattery ? '' : this.powerSource),
+        batteryMv: clearBattery
+            ? null
+            : batteryMv ?? (batteryPct == null ? this.batteryMv : null),
         // Drop stale samples as soon as the front link goes away.
         vehicleBatteryMv: (frontBoardLinked ?? this.frontBoardLinked)
             ? vehicleBatteryMv ?? this.vehicleBatteryMv
@@ -339,9 +368,9 @@ class OtaState {
 
   const OtaState({
     this.phase = OtaPhase.idle,
-    this.latestVersion = '2.1.0',
-    this.changelogZh = '• 新增「营地星轨」云端表盘\n• 优化车内风噪下的 AI 语音打断灵敏度\n• 提升旋钮 BLE 双向重连速度',
-    this.changelogEn = '• Added "Camp Aurora" cloud dial theme\n• Improved AI voice barge-in under cabin wind noise\n• Faster BLE reconnection with front controller',
+    this.latestVersion = '',
+    this.changelogZh = '',
+    this.changelogEn = '',
     this.progress = 0,
     this.message = '',
   });
@@ -429,59 +458,27 @@ const List<AiRole> kAiRoles = [
 
 /// AI 语音音色。
 class VoiceTone {
-  final String id;
-  final String nameZh;
-  final String nameEn;
-  final String sampleZh;
-  final String sampleEn;
-  final String langTag;
-
-  const VoiceTone({
-    required this.id,
-    required this.nameZh,
-    required this.nameEn,
-    required this.sampleZh,
-    required this.sampleEn,
-    required this.langTag,
-  });
-
+  final String id, nameZh, nameEn;
+  const VoiceTone(this.id, this.nameZh, this.nameEn);
   String name(bool zh) => zh ? nameZh : nameEn;
-  String sample(bool zh) => zh ? sampleZh : sampleEn;
+  bool get english => id.startsWith('en_');
+  bool get female => id.contains('_female_');
+  String get sample => english ? "I'm here. Where shall we go today?" : '我在。今天想去哪里？我陪你一起出发。';
 }
 
 const List<VoiceTone> kVoiceTones = [
-  VoiceTone(
-    id: 'zh_male_steady',
-    nameZh: '磁性男声 · 许南川',
-    nameEn: 'Male · Xunanchuan',
-    sampleZh: '已为您关闭白光，切换至营地氛围灯，当前电瓶 12.6 伏。',
-    sampleEn: 'White beams off, camp ambient active. Battery 12.6V.',
-    langTag: 'CN / EN',
-  ),
-  VoiceTone(
-    id: 'zh_female_clear',
-    nameZh: '活力女声 · 龙安欢',
-    nameEn: 'Lively Female · Anhuan',
-    sampleZh: '收到，顶灯亮度已调暗到 50%，祝您夜间穿越平安。',
-    sampleEn: 'Got it, roof lights dimmed to 50%. Safe travels!',
-    langTag: 'CN / EN',
-  ),
-  VoiceTone(
-    id: 'zh_female_radio',
-    nameZh: '女声播报 · 龙安风悦',
-    nameEn: 'Broadcast · Fengyue',
-    sampleZh: '注意，当前车身侧倾 12 度，已保持主灯常亮。',
-    sampleEn: 'Notice: vehicle roll at 12 degrees. Main beams active.',
-    langTag: 'CN / EN',
-  ),
-  VoiceTone(
-    id: 'en_female_dora',
-    nameZh: '英语女声 · Bella',
-    nameEn: 'English · Bella',
-    sampleZh: 'Hey! Party mode enabled across all 8 groups.',
-    sampleEn: 'Hey! Party mode enabled across all 8 groups.',
-    langTag: 'EN',
-  ),
+  VoiceTone('zh_male_steady', '磁性男声 · 许南川', 'Male · Xunanchuan'),
+  VoiceTone('zh_female_clear', '活力女声 · 龙安欢', 'Lively Female · Anhuan'),
+  VoiceTone('zh_female_radio', '女声播报 · 龙安风悦', 'Broadcast · Fengyue'),
+  VoiceTone('en_female_dora', '英语女声 · Bella', 'English · Bella'),
+  VoiceTone('zh_female_warm', '温暖女声 · 龙媛', 'Warm · Longyuan'),
+  VoiceTone('zh_female_soft', '轻柔女声 · 龙婉', 'Soft · Longwan'),
+  VoiceTone('zh_female_elegant', '知性女声 · 龙安温', 'Elegant · Anwen'),
+  VoiceTone('zh_female_sweet', '甜美女声 · 龙安灵希', 'Sweet · Lingxi'),
+  VoiceTone('zh_male_crisp', '清爽男声 · 龙安朗', 'Crisp · Anlang'),
+  VoiceTone('zh_male_deep', '沉稳男声 · 龙三叔', 'Deep · Sanshu'),
+  VoiceTone('zh_male_wise', '成熟男声 · 龙安智', 'Mature · Anzhi'),
+  VoiceTone('zh_male_sunny', '阳光男声 · 龙安洋', 'Bright · Anyang'),
 ];
 
 /// AI 语音额度与套餐状态（对接 FastAPI 后台）。
@@ -515,17 +512,6 @@ class AiQuota {
     this.memorySummaryZh = '',
     this.memorySummaryEn = '',
   });
-
-  static const demo = AiQuota(
-    planNameZh: '演示套餐',
-    planNameEn: 'Demo plan',
-    todayUsed: 14,
-    todayLimit: 100,
-    monthUsed: 186,
-    monthLimit: 2000,
-    memorySummaryZh: '演示 · 夜间顶灯常用亮度 60%。',
-    memorySummaryEn: 'Demo · 60% roof lights at night.',
-  );
 
   String planName(bool zh) => zh ? planNameZh : planNameEn;
   String memorySummary(bool zh) => zh ? memorySummaryZh : memorySummaryEn;

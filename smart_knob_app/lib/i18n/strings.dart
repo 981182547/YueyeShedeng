@@ -28,14 +28,10 @@ class S {
   String get tabAi => zh ? 'AI 语音' : 'AI Voice';
   String get tabDevice => zh ? '设备' : 'Device';
 
-  // ── 连接 & 演示 ───────────────────────────────────
+  // ── 连接 ───────────────────────────────────
   String get connected => zh ? '已连接' : 'Connected';
   String get connecting => zh ? '连接中' : 'Connecting';
   String get disconnected => zh ? '未连接' : 'Offline';
-  String get demoMode => zh ? '演示' : 'Demo';
-  String get demoBanner => zh
-      ? '当前为模拟演示模式（所有交互与进度均为本地仿真），点此退出以连接真实硬件'
-      : 'Demo mode active (local simulation). Tap to switch back to real hardware.';
   String get turnOn => zh ? '开灯' : 'Turn on';
   String get turnOff => zh ? '关灯' : 'Turn off';
   String get devices => zh ? '蓝牙设备' : 'Bluetooth devices';
@@ -96,8 +92,8 @@ class S {
       ? const ['慢闪', '标准三连闪', '高频快闪']
       : const ['Slow', 'Triple Burst', 'Fast'];
   String get lowVoltWarn => zh
-      ? '前舱电瓶电压偏低（<11.6V），建议关闭高功率白光防亏电'
-      : 'Low vehicle battery (<11.6V) — dim spotlights to prevent drain';
+      ? '建议关闭高功率白光，避免电瓶亏电'
+      : 'Dim spotlights to prevent battery drain';
 
   // ── 分路控制页 ────────────────────────────────────
   String get channelHint => zh
@@ -138,7 +134,6 @@ class S {
     'disconnected' => zh ? '连接中断，无法确认调平结果' : 'Disconnected before confirmation',
     'busy' => zh ? '圆屏正在调平，请等本次完成' : 'Calibration in progress on device.',
     'adjustment' => zh ? '未收到设置确认，已显示设备最新值' : 'No confirmation. Showing last device value.',
-    'demo' => zh ? '模拟归零，未写入设备' : 'Simulated level only',
     _ => zh ? '请停在水平地面，固定设备，归零时保持静止约 2 秒。' : 'Park on level ground. Mount the device and keep still for two seconds.',
   };
   String get rollLabel => zh ? '侧倾' : 'ROLL';
@@ -163,7 +158,7 @@ class S {
   String get redeemCode => zh ? '兑换激活码' : 'Redeem Code';
   String get viewPlans => zh ? '查看月卡 / 年卡' : 'Plans (Mo/Yr)';
   String get quickVoiceTest => zh ? '快捷指令' : 'Quick commands';
-  String get voiceChatHint => zh ? '输入一句话测试云端 AI 与上下文记忆…' : 'Type a command to test cloud AI & memory…';
+  String get voiceChatHint => zh ? '说说想法，或输入控灯指令' : 'Ask a question or control lights';
   String get voiceSend => zh ? '发送' : 'Send';
   String get clearMemory => zh ? '清空记忆' : 'Clear Memory';
   String get aiSyncDone => zh ? 'AI 语音配置已同步' : 'AI voice config synced';
@@ -202,7 +197,7 @@ class S {
   String get campLevelTitle => zh ? '六轴车身水平找平助手' : '6-Axis Vehicle Leveler';
   String get campLevelOk => zh ? '车身水平良好，适合升起车顶帐篷' : 'Vehicle is level — safe to deploy roof tent';
   String get campLevelWarn => zh ? '车身倾角偏大（>8°），建议垫平后再升车顶帐篷' : 'Tilt >8° — level vehicle before lifting roof tent';
-  String get campLowVoltWarn => zh ? '电瓶低于 11.8V，操作大电流电机建议先着车供电' : 'Battery <11.8V — start engine before operating motors';
+  String get campLowVoltWarn => zh ? '电瓶偏低，建议暂停使用电机' : 'Low battery. Pause motor operation.';
   String get campIdle => zh ? '待机静止' : 'Idle';
   String get campOpening => zh ? '展开中' : 'Opening';
   String get campClosing => zh ? '收回中' : 'Closing';
@@ -212,10 +207,10 @@ class S {
   String get campLightAmbient => zh ? '全车暖黄氛围' : 'Camp Amber';
   String get campLightDimSpot => zh ? '关闭刺眼白光' : 'Spots Off';
   String get campLightWork => zh ? '营地照明 50%' : 'Work 50%';
-  String get wifiCardTitle => zh ? '设备 Wi-Fi 配网（2.4G）' : 'Device Wi-Fi Setup (2.4G)';
+  String get wifiCardTitle => zh ? '圆屏 Wi-Fi' : 'Dial Wi-Fi';
   String get wifiCardSub => zh
-      ? '由旋钮 ESP32-S3 扫描车内热点，iOS / Android 通用'
-      : 'Scanned by knob ESP32-S3 — works on iOS & Android';
+      ? '连接 2.4 GHz 热点，手机离开也可语音对话'
+      : 'Use a 2.4 GHz network for standalone voice.';
   String get scanWifi => zh ? '扫描热点' : 'Scan Wi-Fi';
   String get wifiConnected => zh ? '已连网' : 'Connected';
   String get wifiConnecting => zh ? '连接中…' : 'Connecting…';
@@ -228,18 +223,13 @@ class S {
   String get startOta => zh ? '开始无线升级' : 'Start OTA Upgrade';
   String get upToDate => zh ? '已是最新版本' : 'Up to date';
   String get serverConfig => zh ? 'FastAPI 后台服务器' : 'FastAPI Backend Server';
-  String get demoSwitchTitle => zh ? '模拟演示模式（无硬件测试）' : 'Demo Simulation Mode';
-  String get demoSwitchSub => zh
-      ? '开启后仿真旋钮电量、配网、表盘、OTA 进度与 AI 对话'
-      : 'Simulates knob telemetry, Wi-Fi, OTA & AI voice locally';
-
   // ── 蓝牙弹层 & 日志 ───────────────────────────────
   String get pickDevice => zh ? '选择旋钮 / 射灯控制器' : 'Select knob / controller';
   String get rescan => zh ? '重新搜索' : 'Rescan';
   String get scanningShort => zh ? '正在搜索附近蓝牙设备…' : 'Scanning nearby BLE…';
   String get noDeviceFound => zh
-      ? '没找到设备，确认控制器已上电（或开启模拟演示模式体验）'
-      : 'No devices found — power on hardware or try Demo mode';
+      ? '未找到设备，请确认圆屏已开机，靠近后点右上角重新搜索。'
+      : 'No devices found. Power on the dial, move closer and tap refresh.';
   String get unknownDevice => zh ? '未知设备' : 'Unknown device';
   String get spotlightBadge => zh ? '支持' : 'Match';
   String get bleScanning => zh ? '正在搜索设备…' : 'Scanning…';

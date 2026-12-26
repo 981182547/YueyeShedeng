@@ -6,6 +6,7 @@ import '../models/lamp.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import '../widgets/car_view.dart';
+import '../widgets/device_picker.dart';
 import 'lamps_screen.dart';
 
 /// Tab 1：控灯主页（车图 + 8 组快捷 + 娱乐模式 + 亮度条 + 爆闪节奏 + 主/辅预设栏）。
@@ -16,9 +17,16 @@ class LightsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = state.s;
+    if (!state.isConnected || !state.synced || !state.canControl) {
+      return _ConnectDial(state: state);
+    }
     final tel = state.telemetry;
     final mainAct = state.sectionAct(kSectionMain);
     final auxAct = state.sectionAct(kSectionAux);
+    final adjustable =
+        state.canControl &&
+        (state.brightnessAdjustable ||
+            (state.synced && state.instrument.supported && !state.party));
 
     return Column(
       children: [
@@ -44,7 +52,7 @@ class LightsScreen extends StatelessWidget {
                 _AlertBanner(
                   icon: Icons.battery_alert_rounded,
                   color: AppColors.amber,
-                  title: '${tel.vehicleVolts!.toStringAsFixed(1)}V',
+                  title: state.zh ? '电瓶偏低' : 'Low battery',
                   detail: s.lowVoltWarn,
                 ),
                 const SizedBox(height: 8),
@@ -95,39 +103,6 @@ class LightsScreen extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    if (tel.vehicleVolts != null) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color:
-                              (tel.vehicleVolts == null
-                                      ? AppColors.textLo
-                                      : tel.lowVehicleBattery
-                                      ? AppColors.amber
-                                      : AppColors.online)
-                                  .withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          tel.vehicleVolts == null
-                              ? '--'
-                              : '${tel.vehicleVolts!.toStringAsFixed(1)}V',
-                          style: TextStyle(
-                            color: tel.vehicleVolts == null
-                                ? AppColors.textLo
-                                : tel.lowVehicleBattery
-                                ? AppColors.amber
-                                : AppColors.online,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                    ],
                     Text(
                       s.groupCount(state.onGroupCount, state.presentGroupCount),
                       style: const TextStyle(
@@ -193,7 +168,11 @@ class LightsScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 9),
                   child: Text(
-                    state.zh
+                    state.testBoard
+                        ? (state.zh
+                              ? '仅同步圆屏设置，未接实灯'
+                              : 'Dial settings only. No lamp output.')
+                        : state.zh
                         ? '应用到已亮灯组和下次开灯'
                         : 'Applies to lit groups and the next switch-on',
                     textAlign: TextAlign.center,
@@ -208,14 +187,50 @@ class LightsScreen extends StatelessWidget {
               _BrightnessBar(
                 label: s.brightness,
                 value: state.brightness,
-                enabled:
-                    state.brightnessAdjustable ||
-                    (state.synced &&
-                        state.instrument.supported &&
-                        !state.party),
+                enabled: adjustable,
                 onChanged: (v) => state.setBrightness(v),
                 onCommit: state.commitBrightness,
               ),
+              if (adjustable)
+                Padding(
+                  padding: const EdgeInsets.only(top: 7),
+                  child: Row(
+                    children: [
+                      for (final v in const [15, 35, 60, 100])
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 3),
+                            child: TextButton(
+                              onPressed: () {
+                                if (v == state.brightness) return;
+                                HapticFeedback.selectionClick();
+                                state.setBrightness(v, commit: true);
+                              },
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(0, 44),
+                                padding: EdgeInsets.zero,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                foregroundColor: state.brightness == v
+                                    ? AppColors.bg
+                                    : AppColors.textHi,
+                                backgroundColor: state.brightness == v
+                                    ? AppColors.cyan
+                                    : AppColors.surfaceHi,
+                              ),
+                              child: Text(
+                                '$v%',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               const SizedBox(height: 10),
               // 8 组灯 2×4 快捷开关
               GridView.builder(
@@ -857,6 +872,110 @@ class _PresetButton extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnectDial extends StatelessWidget {
+  final AppState state;
+  const _ConnectDial({required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = state.zh;
+    final idle = state.conn == ConnState.disconnected;
+    final known = state.savedDeviceId?.isNotEmpty == true;
+    final retry = idle && known && state.ble != null;
+    final title = idle
+        ? (zh ? '连接圆屏' : 'Connect your dial')
+        : state.canControl
+        ? state.s.syncing
+        : state.linkLabel;
+    final detail = idle
+        ? (known
+              ? state.boundDeviceName
+              : zh
+              ? '打开圆屏并靠近手机，连接后即可控灯。'
+              : 'Turn on the dial and keep it near your phone.')
+        : state.isConnected && !state.canControl
+        ? state.controlHint
+        : (zh ? '等待圆屏返回灯光状态' : 'Waiting for light settings from the dial');
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 96,
+              height: 96,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppColors.cyan.withValues(alpha: .08),
+                border: Border.all(
+                  color: AppColors.cyan.withValues(alpha: .35),
+                ),
+              ),
+              child: Icon(
+                idle
+                    ? Icons.bluetooth_rounded
+                    : Icons.bluetooth_searching_rounded,
+                size: 48,
+                color: AppColors.cyan,
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textHi,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              detail,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: AppColors.textLo,
+                fontSize: 15,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 28),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(236, 52),
+                backgroundColor: AppColors.accent,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () {
+                if (!idle) {
+                  state.onNavigateTab?.call(state.hasCampModule ? 4 : 3);
+                } else if (retry) {
+                  state.ble?.tryAutoConnect(state.savedDeviceId);
+                } else {
+                  showDevicePicker(context, state);
+                }
+              },
+              child: Text(
+                !idle
+                    ? (zh ? '查看设备' : 'View device')
+                    : retry
+                    ? (zh ? '重新连接' : 'Reconnect')
+                    : (zh ? '搜索附近设备' : 'Find nearby devices'),
+              ),
+            ),
+            if (retry)
+              TextButton(
+                onPressed: () => showDevicePicker(context, state),
+                child: Text(zh ? '切换设备' : 'Switch device'),
+              ),
+          ],
         ),
       ),
     );

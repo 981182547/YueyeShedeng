@@ -32,7 +32,7 @@ class Instrument {
     required this.feedback,
   });
 
-  void reset({bool demo = false}) {
+  void reset() {
     for (final timer in _timeouts.values) {
       timer.cancel();
     }
@@ -45,20 +45,14 @@ class Instrument {
     calibrated = null;
     settingsOk = true;
     _localOperation = null;
-    supported = demo;
+    supported = false;
     sampling = false;
     result = '';
-    if (demo) _applied.addAll({1: 80, 2: 45});
   }
 
-  void adjust(int channel, int amount, {required bool demo}) {
+  void adjust(int channel, int amount) {
     if (!supported || !_applied.containsKey(channel)) return;
     final v = amount.clamp(channel == 1 ? 5 : 0, 100);
-    if (demo) {
-      _applied[channel] = v;
-      changed();
-      return;
-    }
     _timeouts.remove(channel)?.cancel();
     _pending[channel] = v;
     final id = _writes[channel] = ++_serial;

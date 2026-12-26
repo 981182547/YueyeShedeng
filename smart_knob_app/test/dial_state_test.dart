@@ -10,9 +10,13 @@ import 'package:smart_knob_app/i18n/strings.dart';
 import 'package:smart_knob_app/models/knob_models.dart';
 import 'package:smart_knob_app/models/lamp.dart';
 import 'package:smart_knob_app/screens/device_screen.dart';
+import 'package:smart_knob_app/widgets/power_icon.dart';
+import 'package:smart_knob_app/screens/lights_screen.dart';
 import 'package:smart_knob_app/screens/ai_voice_screen.dart';
 import 'package:smart_knob_app/screens/dials_screen.dart';
 import 'package:smart_knob_app/state/app_state.dart';
+import 'package:smart_knob_app/screens/main_shell.dart';
+import 'package:smart_knob_app/widgets/dial_preview.dart';
 
 class TestBleManager extends BleManager {
   TestBleManager() : super(onState: (_) {}, strings: () => S(AppLang.zh)) {
@@ -36,6 +40,16 @@ class TestBleManager extends BleManager {
   Future<void> disconnect({bool silent = false}) async {
     connected = false;
   }
+}
+
+// Test-only stand-in for a bound phone. Never starts cloud or Bluetooth I/O.
+class PickerTestState extends AppState {
+  PickerTestState(super.prefs);
+  @override
+  bool get canEditVoice => canControl;
+  @override
+  Future<Set<String>> availableTones() async =>
+      kVoiceTones.map((t) => t.id).toSet();
 }
 
 void main() {
@@ -165,24 +179,27 @@ void main() {
     },
   );
 
-  test('follow-up keeps the question until STT without queuing status toasts', () {
-    voice('listening', '', turn: 3);
-    voice('reply', '要打开几号灯？', turn: 3);
-    voice('finished', '', turn: 3);
-    final count = toasts.length;
-    voice('relistening', '', turn: 4);
-    expect(state.voiceActive, isTrue);
-    expect(state.lastVoiceReply, '要打开几号灯？');
-    voice('processing', '正在识别', turn: 4);
-    expect(state.statusLog, '正在识别');
-    voice('stt', '2号', turn: 4);
-    expect(state.lastVoiceReply, isEmpty);
-    expect(state.lastVoiceTranscript, '2号');
-    expect(toasts, hasLength(count));
-    voice('cancelled', '', turn: 5);
-    expect(state.voiceActive, isFalse);
-    expect(state.voiceProcessingText, isEmpty);
-  });
+  test(
+    'follow-up keeps the question until STT without queuing status toasts',
+    () {
+      voice('listening', '', turn: 3);
+      voice('reply', '要打开几号灯？', turn: 3);
+      voice('finished', '', turn: 3);
+      final count = toasts.length;
+      voice('relistening', '', turn: 4);
+      expect(state.voiceActive, isTrue);
+      expect(state.lastVoiceReply, '要打开几号灯？');
+      voice('processing', '正在识别', turn: 4);
+      expect(state.statusLog, '正在识别');
+      voice('stt', '2号', turn: 4);
+      expect(state.lastVoiceReply, isEmpty);
+      expect(state.lastVoiceTranscript, '2号');
+      expect(toasts, hasLength(count));
+      voice('cancelled', '', turn: 5);
+      expect(state.voiceActive, isFalse);
+      expect(state.voiceProcessingText, isEmpty);
+    },
+  );
 
   test('forget network waits for matching device receipt', () async {
     telemetry({'auth_version': 1, 'sync': 2, 'local_authorized': true});
@@ -279,8 +296,8 @@ void main() {
     expect(inst.result, 'saved');
     expect(inst.value(2), 100);
     expect(inst.value(1), 100);
-    inst.adjust(1, 0, demo: false);
-    inst.adjust(2, 0, demo: false);
+    inst.adjust(1, 0);
+    inst.adjust(2, 0);
     expect(ble.writes, [
       [0xa5, 0x23, 0, 2, 1, 5],
       [0xa5, 0x23, 0, 2, 2, 0],
@@ -310,7 +327,7 @@ void main() {
     'failed settings roll back and late level result cannot confirm',
     (tester) async {
       sample();
-      state.instrument.adjust(2, 40, demo: false);
+      state.instrument.adjust(2, 40);
       state.calibrateImu();
       final id = requestId();
       await tester.pump(const Duration(seconds: 6));
@@ -439,6 +456,25 @@ void main() {
     },
   );
 
+  test('USB and voltage trend never imply verified charging', () {
+    telemetry({'bat': 51, 'chg': true});
+    expect(state.telemetry.powerLabel(true), '充电中');
+    telemetry({'bat': 58, 'bat_mv': 3840, 'chg': null, 'pwr': 'usb'});
+    expect(state.telemetry.charging, isFalse);
+    expect(state.telemetry.powerLabel(true), 'USB 已连');
+    telemetry({'dial': 2});
+    expect(state.telemetry.powerLabel(true), 'USB 已连');
+    expect(state.telemetry.batteryMv, 3840);
+    telemetry({'bat': 59, 'chg': null, 'pwr': 'rise'});
+    expect(state.telemetry.powerLabel(true), '疑似充电');
+    expect(state.telemetry.charging, isFalse);
+    telemetry({'bat': null, 'chg': null});
+    expect(state.telemetry.batteryMv, isNull);
+    expect(state.telemetry.powerLabel(true), isEmpty);
+    telemetry({'bat': 100, 'pwr': 'bat'});
+    expect(state.telemetry.powerLabel(true), isEmpty);
+  });
+
   test(
     'real telemetry starts unknown and front disconnect drops old voltage',
     () {
@@ -468,23 +504,46 @@ void main() {
   );
 
   test(
-    'Demo retains sample readings and clears them when returning to real mode',
-    () {
-      state.pushDialToKnob(4);
-      state.setDemoMode(true);
-      expect(state.pendingDialId, isNull);
-      expect(state.telemetry.batteryPct, 84);
-      expect(state.telemetry.vehicleVolts, 12.6);
-      expect(state.telemetry.hasAttitude, isTrue);
-      state.pushDialToKnob(5);
-      expect(state.telemetry.activeDialId, 5);
-      state.setDemoMode(false);
-      expect(state.telemetry.vehicleVolts, isNull);
-      expect(state.telemetry.batteryPct, isNull);
-      expect(state.telemetry.hasAttitude, isFalse);
-      expect(state.telemetry.activeDialId, -1);
+    'Upgrade ignores legacy virtual device and keeps real pairing',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'demo_mode': true,
+        'device_id': 'real-ble-id',
+        'lang': 'en',
+      });
+      final restored = await AppState.create();
+      addTearDown(restored.dispose);
+      expect(restored.prefs.containsKey('demo_mode'), isFalse);
+      expect(restored.savedDeviceId, 'real-ble-id');
+      expect(restored.isConnected, isFalse);
+      expect(restored.canControl, isFalse);
+      expect(restored.telemetry.knobFw, isEmpty);
+      expect(restored.ota.latestVersion, isEmpty);
+      expect(restored.telemetry.batteryPct, isNull);
+      expect(restored.telemetry.hasAttitude, isFalse);
+      expect(restored.telemetry.activeDialId, -1);
+      expect(restored.wifiScanResults, isEmpty);
+      expect(restored.instrument.supported, isFalse);
+      expect(restored.zh, isFalse);
     },
   );
+
+  test('Parking must be reported and is lost across sessions', () {
+    state.campModuleManual = true;
+    expect(state.canJog, isFalse);
+    state.startMotorJog(0, CampMotorDir.open);
+    expect(ble.writes, isEmpty);
+    telemetry({'rlk': true, 'park': true});
+    expect(state.canJog, isTrue);
+    telemetry({'rlk': false});
+    expect(state.canJog, isFalse);
+    telemetry({'rlk': true, 'park': true});
+    state.setConn(ConnState.disconnected);
+    state.setConn(ConnState.connected);
+    expect(state.canJog, isFalse);
+    expect(state.camp.parked, isFalse);
+    expect(ble.writes, isEmpty);
+  });
 
   test('dial IDs use one byte in 0..5 and reject invalid telemetry', () {
     for (final theme in kDialThemes) {
@@ -578,6 +637,291 @@ void main() {
     );
     expect(find.text('已打开射灯'), findsOneWidget);
     expect(find.text('正在播报'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('Charging hint respects full battery, unknown and unplug', () {
+    telemetry({'bat': 72, 'pwr': 'usb', 'chg': null});
+    expect(state.telemetry.chargeHint, isTrue);
+    telemetry({'bat': 72, 'pwr': 'bat', 'chg': null});
+    expect(state.telemetry.chargeHint, isFalse);
+    telemetry({'bat': null, 'pwr': 'usb', 'chg': null});
+    expect(state.telemetry.chargeHint, isFalse);
+    telemetry({'bat': 73, 'pwr': 'rise', 'chg': null});
+    expect(state.telemetry.chargeHint, isTrue);
+    telemetry({'bat': 100, 'pwr': 'bat', 'chg': true});
+    expect(state.telemetry.chargeHint, isTrue);
+  });
+
+  testWidgets('Voice selection is staged and cancel never changes the dial', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    state.dispose();
+    state = PickerTestState(await SharedPreferences.getInstance());
+    ble = TestBleManager();
+    state.ble = ble;
+    state.setConn(ConnState.connected);
+    expect(kVoiceTones.map((t) => t.id).toSet().length, 12);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: AiVoiceScreen(state: state)),
+      ),
+    );
+    await tester.tap(find.text('音色'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('女声'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('龙媛'));
+    await tester.pumpAndSettle();
+    expect(state.aiToneId, 'zh_male_steady');
+    await tester.tap(find.byTooltip('取消'));
+    await tester.pumpAndSettle();
+    expect(state.aiToneId, 'zh_male_steady');
+    await tester.tap(find.text('音色'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('男声'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('龙安朗'));
+    await tester.pump();
+    await tester.tap(find.text('使用  龙安朗'));
+    // Assert the staged choice before the BLE debounce. Without hardware
+    // confirmation the application must not treat it as saved.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(state.aiConfigPending, isTrue);
+    expect(state.aiToneId, 'zh_male_crisp');
+    expect(state.aiRoleId, 'copilot');
+    state.setConn(ConnState.disconnected);
+    expect(ble.writes, isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Offline shows a connection action and no light settings', (
+    tester,
+  ) async {
+    state.setConn(ConnState.disconnected);
+    await tester.pumpWidget(MaterialApp(home: MainShell(state: state)));
+    expect(find.text('搜索附近设备'), findsOneWidget);
+    expect(find.text('100%'), findsNothing);
+    expect(find.byType(DialBattery), findsNothing);
+    expect(ble.writes, isEmpty);
+    state.setConn(ConnState.connected);
+    state.synced = true;
+    sample();
+    await tester.pump();
+    expect(find.text('搜索附近设备'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('35%'),
+      145,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('35%'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Brightness presets change brightness without switching on', (
+    tester,
+  ) async {
+    state.synced = true;
+    sample();
+    final off = state.allDark;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: LightsScreen(state: state)),
+      ),
+    );
+    await tester.scrollUntilVisible(
+      find.text('35%'),
+      145,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('35%'));
+    await tester.pump();
+    expect(state.brightness, 35);
+    expect(ble.writes, isNotEmpty);
+    state.setConn(ConnState.disconnected);
+    expect(state.allDark, off);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Connected Wi-Fi stays compact and quick change is available', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    state.wifiStatus = const WifiStatus(
+      state: WifiConnState.connected,
+      ssid: 'Offroad',
+      ip: '192.168.1.2',
+      rssi: -38,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: DeviceScreen(state: state)),
+      ),
+    );
+    await tester.scrollUntilVisible(
+      find.text('更换网络'),
+      130,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text(state.s.scanWifi), findsNothing);
+    expect(find.text('手动输入'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('FLS32 shows confirmed wake audio only with a matching speaker', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    telemetry({
+      'kfw': 'fls32-1.0.0-rc10',
+      'voice_online': true,
+      'instrument': 1,
+      'wake': 'zh_male_steady',
+    });
+    sample({'vol': 44});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: state,
+            builder: (context, _) => AiVoiceScreen(state: state),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('唤醒和对话已使用同一音色'), findsOneWidget);
+    expect(find.text('圆屏音量'), findsOneWidget);
+    expect(find.text('44%'), findsOneWidget);
+    telemetry({'voice_online': true, 'wake': 'zh_female_warm'});
+    await tester.pump();
+    expect(find.textContaining('正在准备唤醒音'), findsOneWidget);
+    telemetry({'voice_online': true, 'wake': 'error'});
+    await tester.pump();
+    expect(find.textContaining('唤醒音下载失败'), findsOneWidget);
+    sample({'vol': 0});
+    await tester.pump();
+    expect(find.textContaining('圆屏静音'), findsOneWidget);
+    telemetry({'voice_online': false});
+    await tester.pump();
+    expect(state.wakeStatus, isEmpty);
+    expect(ble.writes, isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Power sheet follows USB and disconnection without commands', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    state.synced = true;
+    telemetry({
+      'kfw': 'fls32-1.0.0-rc10',
+      'bat': 50,
+      'bat_mv': 3750,
+      'pwr': 'bat',
+      'test': true,
+      'dial': 0,
+    });
+    await tester.pumpWidget(MaterialApp(home: MainShell(state: state)));
+    await tester.tap(find.byType(DialBattery).first);
+    await tester.pumpAndSettle();
+    expect(find.text('3.75 V'), findsNothing);
+    expect(find.text('50%'), findsWidgets);
+    expect(find.text('未检测到充电'), findsOneWidget);
+    telemetry({'bat': 50, 'bat_mv': 4010, 'pwr': 'usb', 'test': true});
+    await tester.pumpAndSettle();
+    expect(find.text('已连接 USB'), findsOneWidget);
+    expect(find.text('4.01 V'), findsNothing);
+    expect(find.text('50%'), findsWidgets);
+    state.setConn(ConnState.disconnected);
+    await tester.pumpAndSettle();
+    expect(find.text('已断开连接'), findsOneWidget);
+    expect(find.text('4.01 V'), findsNothing);
+    expect(ble.writes, isEmpty);
+    await tester.tap(find.text('查看设备'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DeviceScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('A slow dial swipe survives telemetry without applying', (
+    tester,
+  ) async {
+    telemetry({'kfw': 'fls32-1.0.0-rc10', 'test': true, 'dial': 0});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: state,
+            builder: (_, _) => DialsScreen(state: state),
+          ),
+        ),
+      ),
+    );
+    final g = await tester.startGesture(
+      tester.getCenter(find.byType(DialPreview).first),
+    );
+    await g.moveBy(const Offset(-25, 0));
+    await g.moveBy(const Offset(-26, 0));
+    await tester.pump(const Duration(milliseconds: 500));
+    telemetry({'dial': 0, 'bat': 73});
+    await tester.pump();
+    await g.moveBy(const Offset(-25, 0));
+    await tester.pump(const Duration(milliseconds: 500));
+    await g.up();
+    await tester.pump();
+    expect(state.selectedDialId, 1);
+    expect(state.telemetry.activeDialId, 0);
+    expect(ble.writes, isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('FLS32 power and rotary help fit a compact phone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    telemetry({
+      'kfw': 'fls32-1.0.0-rc10',
+      'bat': 100,
+      'chg': null,
+      'pwr': 'rise',
+      'bat_mv': 4210,
+      'dial': 0,
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: DialsScreen(state: state)),
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('点中央快调'), findsOneWidget);
+    expect(find.textContaining('疑似充电'), findsNothing);
+    expect(find.text('4.21 V'), findsNothing);
+    expect(find.byType(DialBattery), findsWidgets);
+    expect(state.telemetry.chargeHint, isFalse);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

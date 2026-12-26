@@ -200,6 +200,8 @@ class DeviceStatus {
 class TelemetryPacket {
   final int? batteryPct;
   final bool? charging;
+  final String? powerSource;
+  final int? batteryMv;
   final int? vehicleMv;
   final bool? frontLinked;
   final bool? rearLinked;
@@ -221,6 +223,8 @@ class TelemetryPacket {
   const TelemetryPacket({
     this.batteryPct,
     this.charging,
+    this.powerSource,
+    this.batteryMv,
     this.vehicleMv,
     this.frontLinked,
     this.rearLinked,
@@ -253,7 +257,20 @@ class TelemetryPacket {
         clearAttitude: raw['imu'] == false,
         mode: raw['mode'] as int?,
         batteryPct: (raw['bat'] as num?)?.toInt(),
-        charging: raw['chg'] is bool ? raw['chg'] as bool : null,
+        charging: raw['chg'] is bool
+            ? raw['chg'] as bool
+            : raw.containsKey('chg') || raw.containsKey('pwr')
+            ? false
+            : null,
+        powerSource: raw.containsKey('pwr') || raw.containsKey('chg')
+            ? switch (raw['pwr']) {
+                'usb' => 'usb',
+                'rise' when raw['bat'] is num => 'rise',
+                'bat' => 'bat',
+                _ => '',
+              }
+            : null,
+        batteryMv: raw['bat_mv'] is num ? (raw['bat_mv'] as num).toInt() : null,
         vehicleMv: (raw['vmv'] as num?)?.toInt(),
         frontLinked: raw['flk'] is bool ? raw['flk'] as bool : null,
         rearLinked: raw['rlk'] is bool ? raw['rlk'] as bool : null,

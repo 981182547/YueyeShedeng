@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../widgets/power_icon.dart';
+
 import '../models/knob_models.dart';
 import '../state/app_state.dart';
 
@@ -26,6 +28,7 @@ class DialPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = state.telemetry;
     final d = dial.id;
+    final rotary = t.rotaryShortcuts;
     final battery = t.batteryPct == null ? '--' : '${t.batteryPct}%';
     final brightness = state.synced ? '${state.brightness}%' : '--';
     final voice = !state.aiEnabled
@@ -41,10 +44,10 @@ class DialPreview extends StatelessWidget {
         ? '手机已连'
         : '待验证';
     final lamp = !state.synced
-        ? '亮灯 -- / 8'
+        ? '灯组 -- / 8'
         : state.party
         ? '娱乐模式'
-        : '亮灯 ${state.onGroupCount} / 8';
+        : '灯组 ${state.onGroupCount} / 8';
     final attitude = t.hasAttitude ? '俯仰 ${angle(t.pitchDeg)}' : '姿态不可用';
     final value = d == 0
         ? angle(t.rollDeg)
@@ -52,10 +55,10 @@ class DialPreview extends StatelessWidget {
         ? battery
         : brightness;
     final detail = d == 0
-        ? '$attitude  ·  电量 $battery'
+        ? '$attitude  ·  $lamp'
         : d >= 4
         ? '$lamp  ·  白光 $brightness'
-        : '$lamp  ·  电量 $battery';
+        : lamp;
 
     Widget label(double y, String text, {bool primary = false}) => Positioned(
       top: y - (primary ? 44 : 15),
@@ -81,32 +84,96 @@ class DialPreview extends StatelessWidget {
     return SizedBox.square(
       dimension: size,
       child: ClipOval(
-        child: FittedBox(
-          child: SizedBox.square(
-            dimension: 480,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: Image.asset(
-                    'assets/dials/dial_$d.png',
-                    excludeFromSemantics: true,
-                    filterQuality: FilterQuality.medium,
-                  ),
-                ),
-                if (d == 0 || d == 1)
+        child: Transform.scale(
+          scale: rotary ? 480 / 466 : 1,
+          child: FittedBox(
+            child: SizedBox.square(
+              dimension: 480,
+              child: Stack(
+                children: [
                   Positioned.fill(
-                    child: CustomPaint(
-                      painter: _Gauge(
-                        dial,
-                        t.rollDeg,
-                        state.synced ? state.brightness : 0,
+                    child: Image.asset(
+                      'assets/dials/dial_$d.png',
+                      excludeFromSemantics: true,
+                      filterQuality: FilterQuality.medium,
+                    ),
+                  ),
+                  if (d == 0 || d == 1)
+                    Positioned.fill(
+                      child: CustomPaint(
+                        painter: _Gauge(
+                          dial,
+                          t.rollDeg,
+                          state.synced ? state.brightness : 0,
+                        ),
+                      ),
+                    ),
+                  Positioned(
+                    top: 36,
+                    left: 90,
+                    right: 90,
+                    height: 32,
+                    child: Center(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(16),
+                          color: const Color(0xff142130),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              DialBattery(t, width: 35, zh: state.zh),
+                              if (d < 4) ...[
+                                const SizedBox(width: 5),
+                                Text(
+                                  battery,
+                                  textScaler: TextScaler.noScaling,
+                                  style: const TextStyle(
+                                    color: Color(0xffedf4fa),
+                                    fontSize: 20,
+                                    height: 1.5,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                label(115, '$phone  ·  $voice'),
-                label(173, value, primary: true),
-                label(277, t.charging ? '$detail  ·  充电中' : detail),
-              ],
+                  label(rotary ? 124 : 115, '$phone  ·  $voice'),
+                  label(rotary ? 176 : 173, value, primary: true),
+                  label(277, detail),
+                  if (rotary) ...[
+                    // Cover the old page markers baked into the OJoy assets.
+                    const Positioned(
+                      left: 174,
+                      top: 410,
+                      width: 132,
+                      height: 15,
+                      child: ColoredBox(color: Color(0xff080c10)),
+                    ),
+                    label(409, '转动选场景 · 点中间快调'),
+                    for (var i = 0; i < kDialThemes.length; i++)
+                      Positioned(
+                        left: 186 + 19.0 * i,
+                        top: 428,
+                        width: i == d ? 15 : 8,
+                        height: 5,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(3),
+                            color: i == d
+                                ? dial.accent
+                                : const Color(0xff283a4c),
+                          ),
+                        ),
+                      ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),

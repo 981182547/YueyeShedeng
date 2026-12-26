@@ -73,13 +73,9 @@ class DialsScreen extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 10),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onHorizontalDragEnd: (d) {
-                    if ((d.primaryVelocity ?? 0).abs() > 75) {
-                      step(d.primaryVelocity! < 0 ? 1 : -1);
-                    }
-                  },
+                _DialSwipe(
+                  size: size,
+                  step: step,
                   child: Stack(
                     alignment: Alignment.center,
                     children: [
@@ -95,7 +91,9 @@ class DialsScreen extends StatelessWidget {
                             ),
                           ],
                         ),
-                        child: DialPreview(dial: dial, state: st, size: size),
+                        child: RepaintBoundary(
+                          child: DialPreview(dial: dial, state: st, size: size),
+                        ),
                       ),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -169,6 +167,17 @@ class DialsScreen extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (st.isConnected && st.telemetry.rotaryShortcuts) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    zh ? '圆屏上转动选场景，点中央快调，左右滑换表盘。' : 'On the device, turn to preview scenes, tap the center to adjust, or swipe to switch dials.',
+                    style: const TextStyle(
+                      color: AppColors.textLo,
+                      height: 1.45,
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 18),
                 Align(
                   alignment: Alignment.centerLeft,
@@ -494,7 +503,7 @@ class _AdjustmentState extends State<_Adjustment> {
               ? (x) {
                   setState(() => drag = null);
                   if (st.canControl) {
-                    inst.adjust(c, x.round(), demo: st.demoMode);
+                    inst.adjust(c, x.round());
                   }
                 }
               : null,
@@ -502,4 +511,39 @@ class _AdjustmentState extends State<_Adjustment> {
       ],
     );
   }
+}
+
+/// Keep the gesture across live telemetry rebuilds. Preview only, never apply.
+class _DialSwipe extends StatefulWidget {
+  final double size;
+  final ValueChanged<int> step;
+  final Widget child;
+  const _DialSwipe({
+    required this.size,
+    required this.step,
+    required this.child,
+  });
+
+  @override
+  State<_DialSwipe> createState() => _DialSwipeState();
+}
+
+class _DialSwipeState extends State<_DialSwipe> {
+  double travel = 0;
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onHorizontalDragStart: (_) => travel = 0,
+    onHorizontalDragCancel: () => travel = 0,
+    onHorizontalDragUpdate: (d) => travel += d.delta.dx,
+    onHorizontalDragEnd: (d) {
+      final v = d.primaryVelocity ?? 0;
+      final flick = travel.abs() >= 12 && v.abs() >= 250 && travel * v > 0;
+      if (travel.abs() >= math.max(30, widget.size * .14) || flick) {
+        widget.step(travel < 0 ? 1 : -1);
+      }
+      travel = 0;
+    },
+    child: widget.child,
+  );
 }

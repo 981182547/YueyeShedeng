@@ -24,7 +24,7 @@ import '../theme.dart';
 
 enum ConnState { disconnected, connecting, connected }
 
-/// 全局状态管理 —— 同时支撑「真实 BLE + FastAPI 后台」与「一键模拟演示模式」。
+/// 连接、控制和设置均以圆屏与服务端实际回报为准。
 class AppState extends ChangeNotifier {
   final SharedPreferences prefs;
   late final CloudApi api;
@@ -50,6 +50,8 @@ class AppState extends ChangeNotifier {
     final st = AppState(await SharedPreferences.getInstance());
     await st.prefs.remove('auth_token');
     await st.prefs.remove('server_url');
+    // Discard the obsolete switch only. Keep pairing and user preferences.
+    await st.prefs.remove('demo_mode');
     st._loadPrefs();
     await st._loadBinding(st.boundDeviceId);
     return st;
@@ -57,11 +59,9 @@ class AppState extends ChangeNotifier {
 
   void _loadPrefs() {
     lang = prefs.getString('lang') == 'en' ? AppLang.en : AppLang.zh;
-    demoMode = prefs.getBool('demo_mode') ?? false;
     autoSpeak = prefs.getBool('auto_speak') ?? true;
     savedHotspots = prefs.getStringList('saved_hotspots') ?? [];
     campModuleManual = prefs.getBool('camp_module_enabled') ?? false;
-    if (demoMode) _startDemoSimulation();
   }
 
   void _toast(String msg) {
@@ -80,12 +80,9 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---- 模拟演示模式 & 硬件套装兼容 ----
-  bool demoMode = false;
+  // ---- 硬件套装兼容 ----
   bool campModuleManual = false; // 用户手动开启的露营模块（默认 false，纯射灯客户零干扰）
   bool campModuleDetected = false; // 硬件上报 rlk/caps 自动探测到的露营模块
-  Timer? _demoTimer;
-  Timer? _otaTimer;
   final AudioPlayer _audioPlayer = AudioPlayer();
   StreamSubscription<void>? _audioCompleted;
   int _speechGeneration = 0;
@@ -94,7 +91,6 @@ class AppState extends ChangeNotifier {
   bool speechLoading = false;
   bool speakingReply = false;
   Timer? _motorJogTimer;
-  double _demoTick = 0;
   bool voiceBusy = false;
 
   /// 是否显示第 5 个「露营」Tab（硬件自动探测到车尾盒 或 用户手动开启）。
@@ -108,6 +104,23 @@ class AppState extends ChangeNotifier {
       _syncV2 && canControl && wifiStatus.state == WifiConnState.connected;
   bool _checkWifiAccess() => canProvision || _requireControl();
   bool get aiConfigPending => _configPending;
+  bool get canEditVoice =>
+      canControl &&
+      _hasQuota &&
+      api.authToken != null &&
+      _credentialDevice == boundDeviceId;
+  bool get canSendVoiceText =>
+      canControl &&
+      aiEnabled &&
+      !voiceBusy &&
+      !voiceActive &&
+      !aiConfigPending &&
+      !aiConfigDiverged;
+  Future<Set<String>> availableTones() async {
+    if (!canEditVoice) return kVoiceTones.map((t) => t.id).toSet();
+    return api.availableTones();
+  }
+
   bool aiConfigDiverged = false;
   bool _voiceActive = false;
   bool get voiceActive => _voiceActive;
@@ -149,23 +162,19 @@ class AppState extends ChangeNotifier {
   }
 
   bool get waitingForStatus =>
-      !demoMode &&
       isConnected &&
       (ble?.notifyReady != true || ble?.waitingForStatus == true);
-  bool get canControl =>
-      demoMode || (isConnected && !waitingForStatus && _accessGranted);
-  String get linkLabel => demoMode
-      ? s.demoMode
-      : switch (conn) {
-          ConnState.disconnected => s.disconnected,
-          ConnState.connecting => s.connecting,
-          ConnState.connected =>
-            waitingForStatus
-                ? s.syncing
-                : !_accessGranted
-                ? s.verifying
-                : s.controlsReady,
-        };
+  bool get canControl => isConnected && !waitingForStatus && _accessGranted;
+  String get linkLabel => switch (conn) {
+    ConnState.disconnected => s.disconnected,
+    ConnState.connecting => s.connecting,
+    ConnState.connected =>
+      waitingForStatus
+          ? s.syncing
+          : !_accessGranted
+          ? s.verifying
+          : s.controlsReady,
+  };
   String get controlHint => !isConnected
       ? s.dialConnectFirst
       : waitingForStatus
@@ -187,7 +196,7 @@ class AppState extends ChangeNotifier {
   bool get hasCampModule =>
       !testBoard && (campModuleDetected || campModuleManual);
   bool get vehicleOptions =>
-      demoMode || (isConnected && !testBoard && telemetry.frontBoardLinked);
+      isConnected && !testBoard && telemetry.frontBoardLinked;
   int defaultLightMode = GroupAct.white;
   bool _browsing = false;
   bool instrumentPanel = false;
@@ -251,13 +260,13 @@ class AppState extends ChangeNotifier {
     changed: notifyListeners,
     feedback: (key) => _toast(s.levelMessage(key)),
   );
-  void _resetInstrument({bool demo = false}) {
+  void _resetInstrument() {
     _cancelSession();
     aiEnabled = true;
     aiRoleId = _savedRole = kAiRoles.first.id;
     aiToneId = _savedTone = kVoiceTones.first.id;
-    aiQuota = demo ? AiQuota.demo : const AiQuota();
-    instrument.reset(demo: demo);
+    aiQuota = const AiQuota();
+    instrument.reset();
     _browsing = false;
     testBoard = false;
     _accessGranted = true;
@@ -271,6 +280,7 @@ class AppState extends ChangeNotifier {
     _brightnessPending = null;
     party = false;
     flashMask = dimMask = chMask = 0;
+    wakeStatus = '';
     hardwareVoiceOnline = false;
     wifiStatus = const WifiStatus();
     wifiScanResults = const [];
@@ -279,7 +289,7 @@ class AppState extends ChangeNotifier {
 
   /// 是否连接了经典 v20 纯射灯板（无旋钮与露营模块）。
   bool get isClassicLightOnly =>
-      !demoMode && deviceVersion == Protocol.fwVersionMin && !hasCampModule;
+      deviceVersion == Protocol.fwVersionMin && !hasCampModule;
 
   void setCampModuleEnabled(bool on) {
     campModuleManual = on;
@@ -287,13 +297,7 @@ class AppState extends ChangeNotifier {
       campModuleDetected = false;
     }
     prefs.setBool('camp_module_enabled', on);
-    if (demoMode) {
-      telemetry = telemetry.copyWith(
-        rearBoardLinked: on,
-        capabilities: DeviceCap.lights | (on ? DeviceCap.camp : 0),
-      );
-    }
-    if (!demoMode) {
+    if (canControl && boundDeviceId != 'UNBOUND') {
       api
           .updateModules(boundDeviceId, hasCampModule: hasCampModule)
           .catchError((_) {});
@@ -306,106 +310,6 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  void setDemoMode(bool on, {bool? withCamp}) {
-    if (withCamp != null) {
-      campModuleManual = withCamp;
-      prefs.setBool('camp_module_enabled', withCamp);
-    }
-    if (demoMode == on) {
-      if (on && withCamp != null) {
-        telemetry = telemetry.copyWith(
-          rearBoardLinked: withCamp,
-          capabilities: DeviceCap.lights | (withCamp ? DeviceCap.camp : 0),
-        );
-        campModuleDetected = withCamp;
-        notifyListeners();
-      }
-      return;
-    }
-    _dialTransfer.cancel();
-    _clearHardwareVoice();
-    demoMode = on;
-    prefs.setBool('demo_mode', on);
-    if (on) {
-      ble?.disconnect(silent: true);
-      _startDemoSimulation();
-      _toast(zh ? '已开启模拟演示模式' : 'Demo simulation mode ON');
-    } else {
-      _stopDemoSimulation();
-      _resetInstrument();
-      conn = ConnState.disconnected;
-      synced = false;
-      campModuleDetected = false;
-      telemetry = const KnobTelemetry();
-      wifiStatus = const WifiStatus();
-      _toast(zh ? '已切回真实硬件模式' : 'Switched to real hardware mode');
-    }
-    notifyListeners();
-  }
-
-  void _startDemoSimulation() {
-    _demoTimer?.cancel();
-    _resetInstrument(demo: true);
-    selectedDialId = 0;
-    conn = ConnState.connected;
-    synced = true;
-    deviceVersion = Protocol.fwVersionKnob;
-    boards = kAllBoards;
-    chMask =
-        (1 << chOf(0, LampFn.spot)) |
-        (1 << chOf(1, LampFn.spot)) |
-        (1 << chOf(2, LampFn.spot)) |
-        (1 << chOf(3, LampFn.spot));
-    brightness = 85;
-    wifiStatus = const WifiStatus(
-      state: WifiConnState.connected,
-      ssid: 'Jeep-CarWiFi',
-      rssi: -48,
-      ip: '192.168.43.18',
-    );
-    wifiScanResults = const [
-      WifiNetwork(ssid: 'Jeep-CarWiFi', rssi: -48),
-      WifiNetwork(ssid: 'iPhone 16 Pro', rssi: -55),
-      WifiNetwork(ssid: 'Camp-Starlink-2.4G', rssi: -69),
-      WifiNetwork(ssid: 'Garage_AP', rssi: -78),
-    ];
-    telemetry = KnobTelemetry(
-      batteryPct: 84,
-      charging: false,
-      vehicleBatteryMv: 12600,
-      frontBoardLinked: true,
-      rearBoardLinked: campModuleManual,
-      capabilities: DeviceCap.lights | (campModuleManual ? DeviceCap.camp : 0),
-      rollDeg: 4.5,
-      pitchDeg: 7.2,
-      activeDialId: 0,
-      knobFw: '2.0.1',
-      frontFw: '2.0.0',
-      rearFw: '2.0.0',
-    );
-    campModuleDetected = campModuleManual;
-    camp = const CampState(parked: true);
-    _demoTimer = Timer.periodic(const Duration(milliseconds: 900), (_) {
-      _demoTick += 0.35;
-      telemetry = telemetry.copyWith(
-        rollDeg: double.parse((math.sin(_demoTick) * 6.5).toStringAsFixed(1)),
-        pitchDeg: double.parse(
-          (3.0 + math.cos(_demoTick * 0.7) * 5.0).toStringAsFixed(1),
-        ),
-      );
-      notifyListeners();
-    });
-  }
-
-  void _stopDemoSimulation() {
-    _demoTimer?.cancel();
-    _demoTimer = null;
-    _otaTimer?.cancel();
-    _otaTimer = null;
-    _motorJogTimer?.cancel();
-    _motorJogTimer = null;
-  }
-
   // ---- 连接 & 绑定 ----
   ConnState conn = ConnState.disconnected;
   String statusLog = '';
@@ -413,22 +317,18 @@ class AppState extends ChangeNotifier {
   int? deviceVersion;
   int reportCount = 0;
 
-  bool get isConnected => demoMode || conn == ConnState.connected;
+  bool get isConnected => conn == ConnState.connected;
   bool get versionMismatch =>
-      !demoMode &&
-      deviceVersion != null &&
-      deviceVersion! < Protocol.fwVersionMin;
+      deviceVersion != null && deviceVersion! < Protocol.fwVersionMin;
 
   String? get savedDeviceId => prefs.getString('device_id');
-  String get boundDeviceName => demoMode
-      ? 'Aurora-Knob-2.0 (Demo)'
-      : (ble?.deviceLabel ?? prefs.getString('device_name') ?? s.disconnected);
-  String get boundDeviceId => demoMode
-      ? 'KNOB-S3-8F2A91'
-      : (prefs.getString('hardware_id_${ble?.deviceId ?? savedDeviceId}') ??
-            ble?.deviceId ??
-            savedDeviceId ??
-            'UNBOUND');
+  String get boundDeviceName =>
+      ble?.deviceLabel ?? prefs.getString('device_name') ?? s.disconnected;
+  String get boundDeviceId =>
+      prefs.getString('hardware_id_${ble?.deviceId ?? savedDeviceId}') ??
+      ble?.deviceId ??
+      savedDeviceId ??
+      'UNBOUND';
 
   void rememberDevice(String id, String name) {
     prefs.setString('device_id', id);
@@ -445,7 +345,6 @@ class AppState extends ChangeNotifier {
   }
 
   void setConn(ConnState c) {
-    if (demoMode) return;
     conn = c;
     if (c != ConnState.connected) {
       if (instrument.busy) _toast(s.levelMessage('disconnected'));
@@ -458,14 +357,13 @@ class AppState extends ChangeNotifier {
       _clearHardwareVoice();
       _localNonce = '';
       cloudSetupStatus = zh ? '请连接设备' : 'Connect your device';
+      wakeStatus = '';
       hardwareVoiceOnline = false;
       _motorJogTimer?.cancel();
       _motorJogTimer = null;
-      camp = camp.copyWith(
-        activeCh: -1,
-        activeDir: CampMotorDir.stop,
-        runSeconds: 0,
-      );
+      camp = const CampState();
+      _parkingKnown = false;
+      ota = const OtaState();
       synced = false;
       reportCount = 0;
       deviceVersion = null;
@@ -486,6 +384,13 @@ class AppState extends ChangeNotifier {
   // ---- 旋钮遥测 / 露营电机 / 传感器 / Wi-Fi / OTA / AI ----
   KnobTelemetry telemetry = const KnobTelemetry();
   CampState camp = const CampState();
+  bool _parkingKnown = false;
+  String get parkStatus => !_parkingKnown
+      ? (zh ? '等待驻车状态' : 'Parking unknown')
+      : camp.parked
+      ? s.campParked
+      : s.campDrivingLocked;
+  bool get canJog => canControl && !testBoard && _parkingKnown && camp.parked;
   int strobeSpeed = 1;
   int selectedDialId = 0;
   late final _dialTransfer = DialTransfer(
@@ -534,6 +439,7 @@ class AppState extends ChangeNotifier {
 
   static const _vault = FlutterSecureStorage();
   String cloudSetupStatus = '请连接设备';
+  String wakeStatus = '';
   bool hardwareVoiceOnline = false;
   bool _identityBusy = false;
   bool _bindingInFlight = false;
@@ -723,7 +629,7 @@ class AppState extends ChangeNotifier {
 
   // ---- 设备 Notify 消息分发 ----
   void onDeviceMessage(int op, List<int> payload) {
-    if (demoMode || _disposed) return;
+    if (_disposed) return;
     if (conn != ConnState.connected) return;
     if (op == Protocol.opInstrument) {
       final sample = instrument.receive(payload);
@@ -798,8 +704,10 @@ class AppState extends ChangeNotifier {
           }
           return;
         }
-        if (kind == 'finished' || kind == 'cancelled' ||
-            kind == 'listening' || kind == 'relistening') {
+        if (kind == 'finished' ||
+            kind == 'cancelled' ||
+            kind == 'listening' ||
+            kind == 'relistening') {
           final turn = event['turn'];
           if (turn is! int || turn < (_hardwareVoiceTurn ?? 0)) return;
           if (kind == 'listening' || kind == 'relistening') {
@@ -911,6 +819,12 @@ class AppState extends ChangeNotifier {
     if (op == Protocol.opTelemetry) {
       try {
         final raw = jsonDecode(utf8.decode(payload));
+        if (raw is Map && raw['wake'] is String) {
+          final status = raw['wake'] as String;
+          if (status.length <= 64) wakeStatus = status;
+        } else if (raw is Map && raw.containsKey('voice_online')) {
+          wakeStatus = '';
+        }
         if (raw is Map && raw['auth_version'] == 1) {
           _syncV2 = raw['sync'] == 2;
           _pairingOpen = raw['pairing_open'] == true;
@@ -1000,6 +914,8 @@ class AppState extends ChangeNotifier {
           clearBattery: t.clearBattery,
           batteryPct: t.batteryPct,
           charging: t.charging,
+          powerSource: t.powerSource,
+          batteryMv: t.batteryMv,
           vehicleBatteryMv: t.vehicleMv,
           frontBoardLinked: t.frontLinked,
           rearBoardLinked: t.rearLinked,
@@ -1014,9 +930,14 @@ class AppState extends ChangeNotifier {
         if (telemetry.hasCampCapability) {
           campModuleDetected = true;
         }
-        if (t.parked != null) {
+        if (t.rearLinked == false || testBoard) {
+          _parkingKnown = false;
+          camp = camp.copyWith(parked: false);
+        } else if (t.parked != null) {
+          _parkingKnown = true;
           camp = camp.copyWith(parked: t.parked);
         }
+        if (!canJog && _motorJogTimer != null) stopMotorJog();
         // Only a matching rendered dial completes a pending transfer.
         if (t.dialId != null && conn == ConnState.connected) {
           _dialTransfer.acknowledge(t.dialId!);
@@ -1027,6 +948,7 @@ class AppState extends ChangeNotifier {
         final ms = MotorStatusPacket.parse(payload);
         if (ms == null) return;
         campModuleDetected = true;
+        if (ms.parked != null) _parkingKnown = true;
         camp = camp.copyWith(
           parked: ms.parked,
           activeCh: ms.activeCh,
@@ -1035,6 +957,7 @@ class AppState extends ChangeNotifier {
           currentMa: ms.currentMa,
           runSeconds: ms.runSeconds,
         );
+        if (!canJog && _motorJogTimer != null) stopMotorJog();
         notifyListeners();
 
       case Protocol.opWifiScanResp:
@@ -1230,7 +1153,6 @@ class AppState extends ChangeNotifier {
   void applySection(Section sec, int act) => applyGroups(sec.groups, act);
 
   void _writeLight(Uint8List frame) {
-    if (demoMode) return;
     final session = _session;
     _lightRevision++;
     unawaited(
@@ -1312,7 +1234,7 @@ class AppState extends ChangeNotifier {
   void setBrightness(int duty, {bool commit = false}) {
     if (!_requireControl()) return;
     final v = duty.clamp(0, 100);
-    if (!demoMode && isConnected) {
+    if (isConnected) {
       _brightnessPending = v;
       _brightnessLock?.cancel();
       _brightnessLock = Timer(const Duration(seconds: 2), () {
@@ -1325,8 +1247,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     final now = DateTime.now();
-    if (!demoMode &&
-        (commit || now.difference(_lastBrightSend).inMilliseconds >= 120)) {
+    if ((commit || now.difference(_lastBrightSend).inMilliseconds >= 120)) {
       _lastBrightSend = now;
       _writeLight(Protocol.brightness(brightness));
     }
@@ -1347,17 +1268,11 @@ class AppState extends ChangeNotifier {
     if (!vehicleOptions || speed < 0 || speed > 2 || !_requireControl()) return;
     strobeSpeed = speed;
     notifyListeners();
-    if (!demoMode) ble?.send(Protocol.strobeSpeed(speed));
+    ble?.send(Protocol.strobeSpeed(speed));
   }
 
   void calibrateImu() {
     if (!_requireControl()) return;
-    if (demoMode) {
-      telemetry = telemetry.copyWith(rollDeg: 0.0, pitchDeg: 0.0);
-      instrument.result = 'demo';
-      notifyListeners();
-      return;
-    }
     if (!isConnected || ble?.notifyReady != true || !instrument.supported) {
       _toast(s.dialConnectFirst);
       return;
@@ -1380,22 +1295,15 @@ class AppState extends ChangeNotifier {
       _toast(zh ? '请在语音结束后切换表盘' : 'Wait for voice to finish.');
       return;
     }
-    if (!demoMode &&
-        (!isConnected ||
-            ble?.isConnected != true ||
-            ble?.notifyReady != true)) {
+    if ((!isConnected ||
+        ble?.isConnected != true ||
+        ble?.notifyReady != true)) {
       _toast(s.dialConnectFirst);
       return;
     }
     if (!_requireControl()) return;
     selectedDialId = id;
-    _browsing = !demoMode;
-    if (demoMode) {
-      telemetry = telemetry.copyWith(activeDialId: id);
-      _toast(zh ? '已切换演示表盘' : 'Demo dial changed');
-      notifyListeners();
-      return;
-    }
+    _browsing = true;
     _toast(s.dialWaiting);
     _dialTransfer.start(
       id,
@@ -1455,20 +1363,6 @@ class AppState extends ChangeNotifier {
     final scan = ++_scan;
     wifiScanning = true;
     notifyListeners();
-    if (demoMode) {
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-      if (_disposed || scan != _scan) return;
-      wifiScanResults = const [
-        WifiNetwork(ssid: 'Jeep-CarWiFi', rssi: -46),
-        WifiNetwork(ssid: 'iPhone 16 Pro', rssi: -53),
-        WifiNetwork(ssid: 'Camp-Starlink-2.4G', rssi: -68),
-        WifiNetwork(ssid: 'Tank300_Hotspot', rssi: -74),
-        WifiNetwork(ssid: 'Open_Camp_WiFi', rssi: -82, secured: false),
-      ];
-      wifiScanning = false;
-      notifyListeners();
-      return;
-    }
     try {
       await ble!.send(Protocol.wifiScan(), reportErrors: true);
     } catch (_) {
@@ -1504,20 +1398,6 @@ class AppState extends ChangeNotifier {
     }
     wifiStatus = WifiStatus(state: WifiConnState.connecting, ssid: ssid);
     notifyListeners();
-    if (demoMode) {
-      await Future<void>.delayed(const Duration(milliseconds: 1200));
-      if (!_current(session)) return;
-      _rememberHotspot(ssid);
-      wifiStatus = WifiStatus(
-        state: WifiConnState.connected,
-        ssid: ssid,
-        rssi: -49,
-        ip: '192.168.43.21',
-      );
-      notifyListeners();
-      _toast(zh ? '旋钮已连上 $ssid' : 'Knob connected to $ssid');
-      return;
-    }
     try {
       await ble!.send(Protocol.wifiConnect(ssid, password), reportErrors: true);
     } catch (_) {
@@ -1534,57 +1414,16 @@ class AppState extends ChangeNotifier {
 
   // ---- 前舱 BLE 配对 ----
   Future<void> pairFrontBoard() async {
-    if (demoMode) {
-      telemetry = telemetry.copyWith(frontBoardLinked: false);
-      notifyListeners();
-      _toast(zh ? '正在搜索并配对前舱灯控板…' : 'Pairing front controller…');
-      await Future<void>.delayed(const Duration(milliseconds: 1100));
-      telemetry = telemetry.copyWith(frontBoardLinked: true);
-      notifyListeners();
-      _toast(zh ? '前舱 BLE 链路已重新配对成功' : 'Front board paired via BLE');
-      return;
-    }
+    if (!_requireControl() || testBoard) return;
     await ble?.send(Protocol.pairFrontBoard());
     _toast(zh ? '已通知旋钮进入前舱配对模式' : 'Front pairing command sent');
   }
 
   // ---- 车尾露营电机盒配对 & 安全点动控制 ----
   Future<void> pairRearBoard() async {
-    if (demoMode) {
-      telemetry = telemetry.copyWith(rearBoardLinked: false);
-      notifyListeners();
-      _toast(zh ? '正在搜索并配对车尾电机控制盒…' : 'Pairing rear camp motor box…');
-      await Future<void>.delayed(const Duration(milliseconds: 1100));
-      campModuleDetected = true;
-      campModuleManual = true;
-      prefs.setBool('camp_module_enabled', true);
-      telemetry = telemetry.copyWith(
-        rearBoardLinked: true,
-        capabilities: DeviceCap.lights | DeviceCap.camp,
-      );
-      notifyListeners();
-      _toast(
-        zh ? '车尾电机盒配对成功，已解锁露营控制页' : 'Rear motor box paired — Camp tab unlocked',
-      );
-      return;
-    }
+    if (!_requireControl() || testBoard) return;
     await ble?.send(Protocol.pairRearBoard());
     _toast(zh ? '已通知旋钮搜索车尾电机盒' : 'Rear box pairing command sent');
-  }
-
-  void toggleDemoParked() {
-    if (!demoMode) return;
-    final next = !camp.parked;
-    if (!next && camp.isMoving) {
-      emergencyStopMotors();
-    }
-    camp = camp.copyWith(parked: next);
-    notifyListeners();
-    _toast(
-      next
-          ? (zh ? '已切换：驻车状态（允许操作）' : 'Simulated: Parked (Unlocked)')
-          : (zh ? '已切换：行车状态（互锁禁用）' : 'Simulated: Driving (Locked)'),
-    );
   }
 
   /// 按住点动启动：立即发送 0x40，并每 350ms 续发心跳，超过 35s 自动安全保护断电。
@@ -1593,26 +1432,16 @@ class AppState extends ChangeNotifier {
       stopMotorJog(ch);
       return;
     }
-    if (!camp.parked) {
-      _toast(s.campDrivingLocked);
-      return;
-    }
-    if (!isConnected) {
-      _toast(zh ? '请先蓝牙连接旋钮或开启演示模式' : 'Connect knob or enable Demo mode first');
+    if (!_requireControl() || testBoard) return;
+    if (!canJog) {
+      _toast(parkStatus);
       return;
     }
     _motorJogTimer?.cancel();
-    camp = camp.copyWith(
-      activeCh: ch,
-      activeDir: dir,
-      currentMa: demoMode ? 9800 : camp.currentMa,
-      runSeconds: 0,
-    );
+    camp = camp.copyWith(activeCh: ch, activeDir: dir, runSeconds: 0);
     notifyListeners();
 
-    if (!demoMode) {
-      ble?.send(Protocol.motorJog(ch, dir));
-    }
+    ble?.send(Protocol.motorJog(ch, dir));
 
     var ticks = 0;
     _motorJogTimer = Timer.periodic(const Duration(milliseconds: 350), (t) {
@@ -1625,15 +1454,11 @@ class AppState extends ChangeNotifier {
         );
         return;
       }
-      if (!demoMode) {
-        ble?.send(Protocol.motorJog(ch, dir));
-      } else {
-        camp = camp.copyWith(
-          runSeconds: sec,
-          currentMa: 9200 + (ticks % 4) * 350,
-        );
-        notifyListeners();
+      if (!canJog) {
+        stopMotorJog(ch);
+        return;
       }
+      ble?.send(Protocol.motorJog(ch, dir));
     });
   }
 
@@ -1649,9 +1474,7 @@ class AppState extends ChangeNotifier {
         runSeconds: 0,
       );
       notifyListeners();
-      if (!demoMode) {
-        ble?.send(Protocol.motorJog(target, CampMotorDir.stop));
-      }
+      ble?.send(Protocol.motorJog(target, CampMotorDir.stop));
     }
   }
 
@@ -1665,40 +1488,33 @@ class AppState extends ChangeNotifier {
       runSeconds: 0,
     );
     notifyListeners();
-    if (!demoMode) {
+    ble?.send(Protocol.motorStopAll());
+    Future<void>.delayed(const Duration(milliseconds: 60), () {
       ble?.send(Protocol.motorStopAll());
-      Future<void>.delayed(const Duration(milliseconds: 60), () {
-        ble?.send(Protocol.motorStopAll());
-      });
-    }
+    });
     _toast(zh ? '已触发紧急全停！所有电机立即断电' : 'EMERGENCY STOP sent to all motors');
   }
 
   // ---- 固件 OTA ----
   Future<void> checkOtaUpdate() async {
+    if (!_requireControl() || testBoard || telemetry.knobFw.isEmpty) return;
+    final session = _session;
     ota = ota.copyWith(phase: OtaPhase.checking, progress: 0);
     notifyListeners();
-    if (demoMode) {
-      await Future<void>.delayed(const Duration(milliseconds: 800));
-      final alreadyNew = telemetry.knobFw == ota.latestVersion;
-      ota = ota.copyWith(
-        phase: alreadyNew ? OtaPhase.upToDate : OtaPhase.available,
-      );
-      notifyListeners();
-      return;
-    }
     try {
       final res = await api.checkOta(telemetry.knobFw);
+      if (!_current(session)) return;
       final latest = (res['version'] as String?) ?? telemetry.knobFw;
       ota = ota.copyWith(
         latestVersion: latest,
-        changelogZh: (res['notes_zh'] as String?) ?? ota.changelogZh,
-        changelogEn: (res['notes_en'] as String?) ?? ota.changelogEn,
+        changelogZh: (res['notes_zh'] as String?) ?? '',
+        changelogEn: (res['notes_en'] as String?) ?? '',
         phase: latest == telemetry.knobFw
             ? OtaPhase.upToDate
             : OtaPhase.available,
       );
     } catch (e) {
+      if (!_current(session)) return;
       ota = ota.copyWith(phase: OtaPhase.error, message: '$e');
       _toast(zh ? '检查更新失败，请确认后台地址' : 'Update check failed');
     }
@@ -1706,28 +1522,7 @@ class AppState extends ChangeNotifier {
   }
 
   void startOtaUpgrade() {
-    if (demoMode) {
-      _otaTimer?.cancel();
-      ota = ota.copyWith(phase: OtaPhase.downloading, progress: 0);
-      notifyListeners();
-      _otaTimer = Timer.periodic(const Duration(milliseconds: 120), (t) {
-        final next = ota.progress + 4;
-        if (next < 70) {
-          ota = ota.copyWith(phase: OtaPhase.downloading, progress: next);
-        } else if (next < 100) {
-          ota = ota.copyWith(phase: OtaPhase.flashing, progress: next);
-        } else {
-          t.cancel();
-          telemetry = telemetry.copyWith(knobFw: ota.latestVersion);
-          ota = ota.copyWith(phase: OtaPhase.done, progress: 100);
-          _toast(
-            zh
-                ? '固件升级完成，旋钮已重启至 v${ota.latestVersion}'
-                : 'OTA done: v${ota.latestVersion}',
-          );
-        }
-        notifyListeners();
-      });
+    if (!_requireControl() || testBoard || ota.phase != OtaPhase.available) {
       return;
     }
     ota = ota.copyWith(phase: OtaPhase.downloading, progress: 0);
@@ -1758,7 +1553,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> refreshQuota({bool silent = false}) async {
-    if (demoMode || loadingQuota || _disposed) return;
+    if (loadingQuota || _disposed) return;
     final id = boundDeviceId;
     if (api.authToken == null || _credentialDevice != id) {
       if (!silent) _toast(zh ? '请先完成设备绑定' : 'Bind your device first.');
@@ -1793,11 +1588,10 @@ class AppState extends ChangeNotifier {
     String? toneId,
     bool? longTermMemory,
   }) {
-    if (!demoMode && (!_requireControl() || !_hasQuota)) {
-      if (canControl) {
-        _toast(zh ? '请等待设备配置同步，稍后再修改' : 'Wait for device settings to sync.');
-        if (!loadingQuota) unawaited(refreshQuota());
-      }
+    if (!_requireControl()) return;
+    if (!canEditVoice) {
+      _toast(zh ? '请等待设备配置同步，稍后再修改' : 'Wait for device settings to sync.');
+      if (!loadingQuota) unawaited(refreshQuota());
       return;
     }
     if (enabled != null) {
@@ -1813,14 +1607,12 @@ class AppState extends ChangeNotifier {
     if (longTermMemory != null) {
       aiQuota = aiQuota.copyWith(longTermMemory: longTermMemory);
     }
-    if (!demoMode) {
-      final revision = ++_configRevision;
-      _configPending = true;
-      _configTimer?.cancel();
-      _configTimer = Timer(const Duration(milliseconds: 320), () {
-        _configWrites = _configWrites.then((_) => _syncSettings(revision));
-      });
-    }
+    final revision = ++_configRevision;
+    _configPending = true;
+    _configTimer?.cancel();
+    _configTimer = Timer(const Duration(milliseconds: 320), () {
+      _configWrites = _configWrites.then((_) => _syncSettings(revision));
+    });
     notifyListeners();
   }
 
@@ -1952,9 +1744,13 @@ class AppState extends ChangeNotifier {
       final url = await api.synthesizeSpeech(
         deviceId: boundDeviceId,
         toneId: toneId,
-        language: zh ? 'zh' : 'en',
+        language: preview
+            ? (toneId.startsWith('en_') ? 'en' : 'zh')
+            : zh
+            ? 'zh'
+            : 'en',
         text: preview
-            ? kVoiceTones.firstWhere((tone) => tone.id == toneId).sample(zh)
+            ? kVoiceTones.firstWhere((tone) => tone.id == toneId).sample
             : text,
       );
       if (_disposed || generation != _speechGeneration) return;
@@ -1974,29 +1770,6 @@ class AppState extends ChangeNotifier {
             : 'Speech playback failed. Check server and network.',
       );
     }
-  }
-
-  /// 模拟一条自然语言语音控灯并联动真实灯光状态 + 额度扣减。
-  void runShortcut(String phrase, VoidCallback lightAction, String reply) {
-    if (!aiEnabled) {
-      _toast(zh ? '请先开启 AI 语音' : 'Enable AI voice first.');
-      return;
-    }
-    if (!demoMode) {
-      unawaited(sendVoiceText(phrase.replaceAll(RegExp('[“”]'), '')));
-      return;
-    }
-    lastVoiceTranscript = phrase;
-    voiceProcessingText = '';
-    voiceErrorText = '';
-    lastVoiceReply = reply;
-    lightAction();
-    aiQuota = aiQuota.copyWith(
-      todayUsed: (aiQuota.todayUsed + 1).clamp(0, aiQuota.todayLimit),
-      monthUsed: (aiQuota.monthUsed + 1).clamp(0, aiQuota.monthLimit),
-    );
-    notifyListeners();
-    _toast(reply);
   }
 
   /// 发送文字对话给 FastAPI 后台（含多轮记忆与工具调用），并自动执行返回的控灯/页面动作。
@@ -2025,52 +1798,6 @@ class AppState extends ChangeNotifier {
     voiceBusy = true;
     notifyListeners();
 
-    if (demoMode) {
-      await Future<void>.delayed(const Duration(milliseconds: 450));
-      if (!_current(session)) return;
-      voiceBusy = false;
-      final lower = text.toLowerCase();
-      if (lower.contains('帐篷') ||
-          lower.contains('车尾') ||
-          lower.contains('tent')) {
-        if (hasCampModule) {
-          onNavigateTab?.call(1);
-          lastVoiceReply = zh
-              ? '已为您切换到露营控制页，请确认周围无障碍物后长按点动操作。'
-              : 'Opened Camp control tab. Check clearance and hold to operate.';
-        } else {
-          lastVoiceReply = zh ? '当前为纯射灯模式，未检测到车尾电机盒，可在设备页开启露营扩展。' : 'Lights-only mode active. Enable rear camp box in Device tab first.';
-        }
-      } else if (lower.contains('氛围') ||
-          lower.contains('营地') ||
-          lower.contains('amber')) {
-        applyGroups(kGroupsAll, GroupAct.ambient);
-        lastVoiceReply = zh
-            ? '好的，已切换全车暖黄氛围灯。'
-            : 'Switched all groups to amber ambient.';
-      } else if (lower.contains('娱乐') || lower.contains('party')) {
-        if (!party) toggleParty();
-        lastVoiceReply = zh ? '已开启娱乐模式，8 组射灯轮流爆闪。' : 'Party mode started!';
-      } else if (lower.contains('全关') ||
-          lower.contains('关灯') ||
-          lower.contains('off')) {
-        allOff();
-        lastVoiceReply = zh ? '已关闭全部外置射灯。' : 'All lights turned off.';
-      } else {
-        applySection(kSectionMain, GroupAct.white);
-        lastVoiceReply = zh
-            ? '收到（演示模式），已为您点亮主灯白光，当前电瓶 ${telemetry.vehicleVolts?.toStringAsFixed(1) ?? '--'}V。'
-            : 'Demo reply: main spotlights on. Battery ${telemetry.vehicleVolts?.toStringAsFixed(1) ?? '--'}V.';
-      }
-      aiQuota = aiQuota.copyWith(
-        todayUsed: (aiQuota.todayUsed + 1).clamp(0, aiQuota.todayLimit),
-        monthUsed: (aiQuota.monthUsed + 1).clamp(0, aiQuota.monthLimit),
-      );
-      notifyListeners();
-      _toast(lastVoiceReply);
-      return;
-    }
-
     try {
       final res = await api.sendVoiceChat(
         deviceId: boundDeviceId,
@@ -2090,7 +1817,7 @@ class AppState extends ChangeNotifier {
           'pitch': telemetry.pitchDeg,
           'brightness': brightness,
           'has_camp_module': hasCampModule,
-          if (hasCampModule) 'parked': camp.parked,
+          if (hasCampModule && _parkingKnown) 'parked': camp.parked,
           'lang': zh ? 'zh' : 'en',
         },
       );
@@ -2179,15 +1906,6 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> clearAiMemory() async {
-    if (demoMode) {
-      aiQuota = aiQuota.copyWith(
-        memorySummaryZh: '已清空历史记忆，将重新学习您的用车习惯。',
-        memorySummaryEn: 'Memory cleared — ready to learn new preferences.',
-      );
-      notifyListeners();
-      _toast(zh ? '长期记忆已清空' : 'Long-term memory cleared');
-      return;
-    }
     try {
       final session = _session;
       await api.clearMemory(boundDeviceId);
@@ -2204,21 +1922,6 @@ class AppState extends ChangeNotifier {
     final trimmed = code.trim().toUpperCase();
     if (trimmed.length < 6) return false;
     final session = _session;
-    if (demoMode) {
-      aiQuota = aiQuota.copyWith(
-        planNameZh: '尊享年卡 · 已续期',
-        planNameEn: 'Annual Plan · Renewed',
-        expireDate: '2028-12-08',
-        monthLimit: aiQuota.monthLimit + 1000,
-      );
-      notifyListeners();
-      _toast(
-        zh
-            ? '激活码兑换成功，有效期延至 2028-12-08'
-            : 'Code redeemed! Extended to 2028-12-08',
-      );
-      return true;
-    }
     try {
       await api.redeemCode(boundDeviceId, trimmed);
       if (!_current(session)) return true;
@@ -2241,7 +1944,6 @@ class AppState extends ChangeNotifier {
     _brightnessLock?.cancel();
     _dialTransfer.cancel();
     _speechGeneration++;
-    _stopDemoSimulation();
     _audioCompleted?.cancel();
     _audioPlayer.dispose();
     _motorJogTimer?.cancel();
