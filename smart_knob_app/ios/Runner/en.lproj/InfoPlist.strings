@@ -1,2 +1,5 @@
-"NSBluetoothAlwaysUsageDescription" = "Used to search for and connect to your vehicle's off-road light controller via Bluetooth to control light groups, brightness, and modes.";
-"NSBluetoothPeripheralUsageDescription" = "Used to search for and connect to your vehicle's off-road light controller via Bluetooth to control light groups, brightness, and modes.";
+"CFBundleDisplayName" = "RidgeDial";
+"CFBundleName" = "RidgeDial";
+"NSBluetoothAlwaysUsageDescription" = "RidgeDial uses Bluetooth to pair with your dial, change its display, and adjust brightness and volume.";
+"NSBluetoothPeripheralUsageDescription" = "RidgeDial uses Bluetooth to pair with your dial, change its display, and adjust brightness and volume.";
+"NSLocalNetworkUsageDescription" = "Connect to a local RidgeDial server to set up voice features on your dial.";

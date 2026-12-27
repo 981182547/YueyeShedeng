@@ -122,36 +122,24 @@ class _MainShellState extends State<MainShell> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: Image.asset(
+                      'assets/brand/ridgedial.png',
+                      width: 24,
+                      height: 24,
+                      excludeFromSemantics: true,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
                   Text(
                     s.appTitle,
                     style: const TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.8,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.4,
                     ),
                   ),
-                  if (!compact) ...[
-                    const SizedBox(width: 5),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 1.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.accent,
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      child: Text(
-                        s.proTag,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.2,
-                        ),
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),

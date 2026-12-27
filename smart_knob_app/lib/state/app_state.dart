@@ -58,7 +58,9 @@ class AppState extends ChangeNotifier {
   }
 
   void _loadPrefs() {
-    lang = prefs.getString('lang') == 'en' ? AppLang.en : AppLang.zh;
+    final language = prefs.getString('lang') ??
+        WidgetsBinding.instance.platformDispatcher.locale.languageCode;
+    lang = language == 'zh' ? AppLang.zh : AppLang.en;
     autoSpeak = prefs.getBool('auto_speak') ?? true;
     savedHotspots = prefs.getStringList('saved_hotspots') ?? [];
     campModuleManual = prefs.getBool('camp_module_enabled') ?? false;

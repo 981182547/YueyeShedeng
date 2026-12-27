@@ -1,2 +1,5 @@
-"NSBluetoothAlwaysUsageDescription" = "用于搜索并连接车上的越野射灯控制器，控制各组灯光的开关、亮度和工作模式。";
-"NSBluetoothPeripheralUsageDescription" = "用于搜索并连接车上的越野射灯控制器，控制各组灯光的开关、亮度和工作模式。";
+"CFBundleDisplayName" = "小北智控";
+"CFBundleName" = "小北智控";
+"NSBluetoothAlwaysUsageDescription" = "小北智控通过蓝牙连接车载圆屏，让你更换表盘、调节亮度和音量。";
+"NSBluetoothPeripheralUsageDescription" = "小北智控通过蓝牙连接车载圆屏，让你更换表盘、调节亮度和音量。";
+"NSLocalNetworkUsageDescription" = "连接局域网中的小北智控服务器，为圆屏设置语音功能。";

@@ -9,8 +9,7 @@ class S {
   bool get zh => lang == AppLang.zh;
 
   // ── 通用 ──────────────────────────────────────────
-  String get appTitle => 'SPOTLIGHT';
-  String get proTag => '2.0';
+  String get appTitle => zh ? '小北智控' : 'RidgeDial';
   String get on => zh ? '开' : 'On';
   String get off => zh ? '关' : 'Off';
   String get allOn => zh ? '全开' : 'All On';

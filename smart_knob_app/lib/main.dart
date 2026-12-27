@@ -94,7 +94,7 @@ class _SmartKnobAppState extends State<SmartKnobApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'SPOTLIGHT 2.0',
+      title: widget.state.s.appTitle,
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       scaffoldMessengerKey: widget.messengerKey,
