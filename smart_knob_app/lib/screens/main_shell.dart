@@ -149,9 +149,9 @@ class _MainShellState extends State<MainShell> {
                   MediaQuery.sizeOf(context).width >= 320) ...[
                 _TopChip(
                   onTap: () => showDialPower(context, st),
-                  bg: AppColors.surface,
-                  border: AppColors.border,
-                  child: DialBattery(tel, width: 32, zh: st.zh),
+                  bg: Colors.transparent,
+                  border: Colors.transparent,
+                  child: DialBattery(tel, zh: st.zh),
                 ),
                 const SizedBox(width: 5),
               ],

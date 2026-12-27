@@ -8,6 +8,17 @@ import '../models/knob_models.dart';
 import '../models/weather.dart';
 import '../state/app_state.dart';
 
+Widget _topBattery(AppState state) => Positioned(
+  top: 42,
+  left: 220,
+  width: 40,
+  height: 21,
+  child: ColoredBox(
+    color: const Color(0xff080c10),
+    child: Center(child: DialBattery(state.telemetry, width: 32, zh: state.zh)),
+  ),
+);
+
 String angle(double? value) => value == null
     ? '--'
     : '${value.isNegative ? '' : '+'}${value.toStringAsFixed(1)}°';
@@ -54,30 +65,35 @@ class DialPreview extends StatelessWidget {
     final detail = d == 0
         ? '$attitude  ·  $lamp'
         : d >= 4
-        ? '$lamp  ·  白光 $brightness'
+        ? '白光亮度 $brightness'
         : lamp;
 
-    Widget label(double y, String text, {bool primary = false}) => Positioned(
-      top: y - (primary ? 44 : 15),
-      left: 43,
-      right: 43,
-      height: primary ? 88 : 30,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Text(
-          text,
-          maxLines: 1,
-          textScaler: TextScaler.noScaling,
-          style: TextStyle(
-            color: primary ? const Color(0xffedf4fa) : const Color(0xff9badc3),
-            height: 1.1,
-            fontSize: primary ? 68 : 20,
-            fontWeight: FontWeight.w500,
-            fontFeatures: const [FontFeature.tabularFigures()],
+    Widget label(double y, String text, {bool primary = false, Color? ink}) =>
+        Positioned(
+          top: y - (primary ? 44 : 15),
+          left: 43,
+          right: 43,
+          height: primary ? 88 : 30,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              text,
+              maxLines: 1,
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(
+                color:
+                    ink ??
+                    (primary
+                        ? const Color(0xffedf4fa)
+                        : const Color(0xff9badc3)),
+                height: 1.1,
+                fontSize: primary ? 68 : 20,
+                fontWeight: FontWeight.w500,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
           ),
-        ),
-      ),
-    );
+        );
     return SizedBox.square(
       dimension: size,
       child: ClipOval(
@@ -105,20 +121,55 @@ class DialPreview extends StatelessWidget {
                         ),
                       ),
                     ),
-                  Positioned(
-                    top: d < 4 ? 42 : 144,
-                    left: 0,
-                    right: 0,
-                    child: Center(
-                      child: DialBattery(
-                        t,
-                        width: d < 4 ? 48 : 144,
-                        zh: state.zh,
-                      ),
-                    ),
-                  ),
+                  _topBattery(state),
                   label(rotary ? 124 : 115, '$phone  ·  $voice'),
-                  if (d < 4) label(rotary ? 176 : 173, value, primary: true),
+                  if (d < 4)
+                    label(rotary ? 176 : 173, value, primary: true)
+                  else ...[
+                    // The RC11 templates contain a fixed battery caption.
+                    const Positioned(
+                      left: 160,
+                      top: 213,
+                      width: 160,
+                      height: 45,
+                      child: ColoredBox(color: Color(0xff080c10)),
+                    ),
+                    for (var i = 0; i < 8; i++) ...[
+                      Positioned(
+                        top: 153,
+                        left: 75.0 + 42 * i,
+                        width: 36,
+                        height: 34,
+                        child: Center(
+                          child: Text(
+                            '${i + 1}',
+                            textScaler: TextScaler.noScaling,
+                            style: TextStyle(
+                              fontSize: 20,
+                              color: state.synced && state.isGroupLit(i)
+                                  ? const Color(0xffedf4fa)
+                                  : const Color(0xff91a6ba),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        top: 190,
+                        left: 82.0 + i * 42,
+                        width: 22,
+                        height: 4,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(2),
+                            color: state.synced && state.isGroupLit(i)
+                                ? dial.accent
+                                : const Color(0xff283a4c),
+                          ),
+                        ),
+                      ),
+                    ],
+                    label(235, lamp, ink: dial.accent),
+                  ],
                   label(277, detail),
                   if (rotary) ...[
                     // Cover the old page markers baked into the OJoy assets.
@@ -304,11 +355,7 @@ class _WeatherFace extends StatelessWidget {
                           ),
                         ),
                       ),
-                      Positioned(
-                        top: 42,
-                        left: 216,
-                        child: DialBattery(state.telemetry, width: 48, zh: zh),
-                      ),
+                      _topBattery(state),
                       line(
                         68,
                         forecast?.place(zh) ?? (zh ? '天气预报' : 'Weather'),

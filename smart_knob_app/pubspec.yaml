@@ -2,7 +2,7 @@ name: smart_knob_app
 description: "RidgeDial · 小北智控，车载圆屏旋钮配套应用"
 publish_to: 'none'
 
-version: 1.1.8+16
+version: 1.1.9+17
 
 environment:
   sdk: ^3.13.0

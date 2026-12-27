@@ -56,11 +56,7 @@ class _BatteryPaint extends CustomPainter {
   bool shouldRepaint(_BatteryPaint old) => old.bars != bars;
 }
 
-Future<void> showDialPower(
-  BuildContext context,
-  AppState state, {
-  bool fromDevice = false,
-}) {
+Future<void> showDialPower(BuildContext context, AppState state) {
   FocusManager.instance.primaryFocus?.unfocus();
   if (state.camp.isMoving) state.stopMotorJog();
   return showModalBottomSheet<void>(
@@ -100,6 +96,8 @@ Future<void> showDialPower(
                         ),
                       ),
                     ),
+                    DialBattery(t, zh: zh),
+                    const SizedBox(width: 8),
                     IconButton(
                       onPressed: () => Navigator.pop(ctx),
                       tooltip: zh ? '关闭' : 'Close',
@@ -110,28 +108,23 @@ Future<void> showDialPower(
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
-                Center(child: DialBattery(t, width: 144, zh: zh)),
                 if (status.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Text(status, textAlign: TextAlign.center),
                 ],
                 const SizedBox(height: 12),
-                if (!fromDevice) ...[
-                  const SizedBox(height: 22),
-                  FilledButton.tonal(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      state.onNavigateTab?.call(state.hasCampModule ? 4 : 3);
-                    },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.surfaceHi,
-                      foregroundColor: AppColors.textHi,
-                      minimumSize: const Size(0, 50),
-                    ),
-                    child: Text(zh ? '查看设备' : 'View device'),
+                FilledButton.tonal(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    state.onNavigateTab?.call(state.hasCampModule ? 4 : 3);
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.surfaceHi,
+                    foregroundColor: AppColors.textHi,
+                    minimumSize: const Size(0, 50),
                   ),
-                ],
+                  child: Text(zh ? '查看设备' : 'View device'),
+                ),
               ],
             );
           },

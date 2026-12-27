@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../widgets/power_icon.dart';
-
 import 'package:flutter/services.dart';
 
 import '../i18n/strings.dart';
@@ -175,29 +173,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
               const SizedBox(height: 12),
               Row(
                 children: [
-                  Expanded(
-                    child: InkWell(
-                      onTap: st.isConnected
-                          ? () => showDialPower(context, st, fromDevice: true)
-                          : null,
-                      borderRadius: BorderRadius.circular(14),
-                      child: _TelemetryTile(
-                        label: s.knobBattery,
-                        value: st.isConnected ? '' : '--',
-                        icon: Icons.battery_std_rounded,
-                        leading: st.isConnected
-                            ? SizedBox(
-                                height: 40,
-                                child: Center(child: DialBattery(tel, width: 46, zh: st.zh)),
-                              )
-                            : null,
-                        color: st.isConnected ? Colors.white : AppColors.textLo,
-                      ),
-                    ),
-                  ),
-
                   if (st.testBoard) ...[
-                    const SizedBox(width: 8),
                     Expanded(
                       child: _TelemetryTile(
                         label: zh ? '姿态传感器' : 'Motion',
@@ -222,7 +198,6 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       ),
                     ),
                   ] else ...[
-                    const SizedBox(width: 8),
                     Expanded(
                       child: _TelemetryTile(
                         label: s.vehicleBattery,
@@ -1210,14 +1185,12 @@ class _Pill extends StatelessWidget {
 }
 
 class _TelemetryTile extends StatelessWidget {
-  final Widget? leading;
   final String label;
   final String value;
   final IconData icon;
   final Color color;
 
   const _TelemetryTile({
-    this.leading,
     required this.label,
     required this.value,
     required this.icon,
@@ -1235,7 +1208,7 @@ class _TelemetryTile extends StatelessWidget {
       ),
       child: Column(
         children: [
-          leading ?? Icon(icon, size: 17, color: color),
+            Icon(icon, size: 17, color: color),
           if (value.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(

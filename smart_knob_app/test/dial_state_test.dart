@@ -938,6 +938,37 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('RC12 keeps one small battery at the top of every dial', (
+    tester,
+  ) async {
+    telemetry({'kfw': 'fls32-1.0.0-rc12', 'bat': 75, 'dial': 0});
+    state.synced = true;
+    state.chMask = 0x00400011;
+    for (final dial in kDialThemes) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: DialPreview(state: state, dial: dial, size: 300),
+            ),
+          ),
+        ),
+      );
+      final battery = find.byType(DialBattery);
+      expect(battery, findsOneWidget);
+      expect(tester.widget<DialBattery>(battery).width, 32);
+      final face = tester.getRect(find.byType(DialPreview));
+      expect(tester.getCenter(battery).dx, closeTo(face.center.dx, 1));
+      expect(tester.getCenter(battery).dy - face.top, lessThan(35));
+      if (dial.id == 4 || dial.id == 5) {
+        expect(find.text('灯组 3 / 8'), findsOneWidget);
+        expect(find.text('8'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('FLS32 power and rotary help fit a compact phone', (
     tester,
   ) async {
