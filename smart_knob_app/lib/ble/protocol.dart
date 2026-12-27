@@ -38,7 +38,7 @@ class Protocol {
   static const opInstrument = 0x24;
   static const opWifiScan = 0x30; // [] 触发 ESP32-S3 扫描周围 2.4G Wi-Fi
   static const opWifiConnect = 0x32; // UTF-8 JSON: {"ssid":"...","pwd":"..."}
-  static const opSetDial = 0x34; // [dialId 0..5]，渲染完成由 0x21 的 dial 确认
+  static const opSetDial = 0x34; // [dialId 0..6]，渲染完成由 0x21 的 dial 确认
   static const opOtaStart = 0x35; // UTF-8 URL (空表示使用后台默认最新)
   static const opCalibrateImu =
       0x37; // [request id, uint32 big endian] 六轴姿态仪一键水平归零
@@ -106,8 +106,10 @@ class Protocol {
   static Uint8List wifiConnect(String ssid, String password) =>
       jsonFrame(opWifiConnect, {'ssid': ssid, 'pwd': password});
 
+  static Uint8List weather(Map<String, dynamic> forecast) => jsonFrame(0x3f, forecast);
+
   static Uint8List setDial(int dialId) {
-    RangeError.checkValueInInterval(dialId, 0, 5, 'dialId');
+    RangeError.checkValueInInterval(dialId, 0, 6, 'dialId');
     return frame(opSetDial, [dialId]);
   }
 
@@ -199,6 +201,7 @@ class DeviceStatus {
 /// 解析 0x21 旋钮遥测帧（UTF-8 JSON，便于固件端灵活扩展字段）。
 class TelemetryPacket {
   final int? batteryPct;
+  final int? bars;
   final bool? charging;
   final String? powerSource;
   final int? batteryMv;
@@ -222,6 +225,7 @@ class TelemetryPacket {
 
   const TelemetryPacket({
     this.batteryPct,
+    this.bars,
     this.charging,
     this.powerSource,
     this.batteryMv,
@@ -256,6 +260,7 @@ class TelemetryPacket {
         clearBattery: raw.containsKey('bat') && raw['bat'] == null,
         clearAttitude: raw['imu'] == false,
         mode: raw['mode'] as int?,
+        bars: switch (raw['bars']) { int v when v >= 0 && v <= 5 => v, _ => null },
         batteryPct: (raw['bat'] as num?)?.toInt(),
         charging: raw['chg'] is bool
             ? raw['chg'] as bool
@@ -278,7 +283,7 @@ class TelemetryPacket {
         parked: raw['park'] is bool ? raw['park'] as bool : null,
         roll: (raw['roll'] as num?)?.toDouble(),
         pitch: (raw['pitch'] as num?)?.toDouble(),
-        dialId: dial is int && dial >= 0 && dial <= 5 ? dial : null,
+        dialId: dial is int && dial >= 0 && dial <= 6 ? dial : null,
         knobFw: raw['kfw'] as String?,
         frontFw: raw['ffw'] as String?,
         rearFw: raw['rfw'] as String?,

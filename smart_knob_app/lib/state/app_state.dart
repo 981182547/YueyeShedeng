@@ -16,6 +16,7 @@ import '../models/knob_models.dart';
 import '../models/binding_policy.dart';
 import '../models/dial_transfer.dart';
 import '../models/instrument.dart';
+import '../models/weather.dart';
 
 import 'dart:typed_data';
 
@@ -224,6 +225,7 @@ class AppState extends ChangeNotifier {
 
   void _cancelSession() {
     _session++;
+    _resetWeather();
     _voiceRefresh?.cancel();
     _finishReceipt(false);
     _receipt = null;
@@ -821,6 +823,9 @@ class AppState extends ChangeNotifier {
     if (op == Protocol.opTelemetry) {
       try {
         final raw = jsonDecode(utf8.decode(payload));
+        if (raw is Map && raw.containsKey('weather')) {
+          weatherCapable = raw['weather'] == true;
+        }
         if (raw is Map && raw['wake'] is String) {
           final status = raw['wake'] as String;
           if (status.length <= 64) wakeStatus = status;
@@ -915,6 +920,7 @@ class AppState extends ChangeNotifier {
           clearAttitude: t.clearAttitude,
           clearBattery: t.clearBattery,
           batteryPct: t.batteryPct,
+          reportedBars: t.bars,
           charging: t.charging,
           powerSource: t.powerSource,
           batteryMv: t.batteryMv,
@@ -929,6 +935,7 @@ class AppState extends ChangeNotifier {
           frontFw: t.frontFw,
           rearFw: t.rearFw,
         );
+        if (selectedDialId == weatherDialId || telemetry.activeDialId == weatherDialId) _requestWeatherIfNeeded();
         if (telemetry.hasCampCapability) {
           campModuleDetected = true;
         }
@@ -1282,17 +1289,82 @@ class AppState extends ChangeNotifier {
     instrument.level();
   }
 
+  bool weatherCapable = false, weatherBusy = false;
+  bool get weatherReady => weatherCapable && canControl &&
+      api.authToken != null && _credentialDevice == boundDeviceId;
+  bool get canApplyWeather => weatherReady && !weatherBusy &&
+      forecast != null && weatherError == null;
+  Forecast? forecast;
+  String? weatherError;
+  int _weatherSession = 0;
+  DateTime? _weatherDue, _weatherReceived;
+
+  void _resetWeather() {
+    ++_weatherSession;
+    weatherCapable = weatherBusy = false;
+    forecast = null;
+    weatherError = null;
+    _weatherDue = _weatherReceived = null;
+  }
+
+  // Full telemetry acts as the clock. No requests while disconnected, or
+  // while browsing other faces unless the dial itself still needs weather.
+  void _requestWeatherIfNeeded() {
+    if (!weatherReady || weatherBusy ||
+        (_weatherDue?.isAfter(DateTime.now()) ?? false)) { return; }
+    unawaited(refreshWeather());
+  }
+
+  Future<void> refreshWeather({int? cityId, bool clear = false}) async {
+    if (!weatherReady || weatherBusy || _disposed) return;
+    final generation = _weatherSession;
+    final id = boundDeviceId;
+    bool valid() => !_disposed && generation == _weatherSession &&
+        weatherReady && id == boundDeviceId;
+    weatherBusy = true;
+    weatherError = null;
+    notifyListeners();
+    bool saved = false;
+    try {
+      final data = await api.weather(id, cityId: cityId, clear: clear);
+      if (!valid()) return;
+      forecast = data['state']=='unset' ? null : Forecast(data);
+      _weatherReceived = DateTime.now();
+      _weatherDue = _weatherReceived!.add(Duration(seconds: forecast?.ttl ?? 300));
+      saved = true;
+      await ble!.send(Protocol.weather(data),reportErrors:true);
+    } catch (error) {
+      if (!valid()) return;
+      if (_weatherReceived != null && DateTime.now().difference(_weatherReceived!) >= const Duration(hours:1)) {
+        forecast = null;
+      }
+      weatherError = saved
+        ? (zh ? '城市已保存，圆屏同步失败，请刷新' : 'Saved. Refresh to sync the dial.')
+        : RegExp(r'HTTP (403|404)').hasMatch(error.toString())
+        ? (zh ? '请先更新服务器或重新连接设备' : 'Update the server or reconnect.')
+        : (zh ? '天气更新失败，请稍后重试' : 'Weather update failed. Try again.');
+      _weatherDue = DateTime.now().add(const Duration(seconds:90));
+    } finally {
+      if (!_disposed && generation == _weatherSession) {
+        weatherBusy = false;
+        notifyListeners();
+      }
+    }
+  }
+
   // ---- 表盘切换 ----
   void previewDial(int id) {
     if (!kDialThemes.any((d) => d.id == id)) return;
     _browsing = id != telemetry.activeDialId;
     selectedDialId = id;
+    if (id == weatherDialId) _requestWeatherIfNeeded();
     notifyListeners();
   }
 
   void pushDialToKnob(int id) {
     if (_disposed || !kDialThemes.any((d) => d.id == id)) return;
     if (pendingDialId != null) return;
+    if (id == weatherDialId && !canApplyWeather) return;
     if (_voiceActive) {
       _toast(zh ? '请在语音结束后切换表盘' : 'Wait for voice to finish.');
       return;
@@ -1806,7 +1878,7 @@ class AppState extends ChangeNotifier {
         text: text,
         context: {
           'battery_v': telemetry.vehicleVolts,
-          'battery_pct': telemetry.batteryPct,
+          'battery_bars': telemetry.batteryBars,
           'test_board': testBoard,
           if (synced) ...{
             'ch_mask': chMask,

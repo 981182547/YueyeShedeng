@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../widgets/power_icon.dart';
 
 import '../models/knob_models.dart';
+import '../models/weather.dart';
 import '../state/app_state.dart';
 
 String angle(double? value) => value == null
@@ -28,8 +29,8 @@ class DialPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = state.telemetry;
     final d = dial.id;
+    if (d == weatherDialId) return _WeatherFace(state, size, dial.accent);
     final rotary = t.rotaryShortcuts;
-    final battery = t.batteryPct == null ? '--' : '${t.batteryPct}%';
     final brightness = state.synced ? '${state.brightness}%' : '--';
     final voice = !state.aiEnabled
         ? '语音已关闭'
@@ -49,11 +50,7 @@ class DialPreview extends StatelessWidget {
         ? '娱乐模式'
         : '灯组 ${state.onGroupCount} / 8';
     final attitude = t.hasAttitude ? '俯仰 ${angle(t.pitchDeg)}' : '姿态不可用';
-    final value = d == 0
-        ? angle(t.rollDeg)
-        : d >= 4
-        ? battery
-        : brightness;
+    final value = d == 0 ? angle(t.rollDeg) : brightness;
     final detail = d == 0
         ? '$attitude  ·  $lamp'
         : d >= 4
@@ -109,42 +106,19 @@ class DialPreview extends StatelessWidget {
                       ),
                     ),
                   Positioned(
-                    top: 36,
-                    left: 90,
-                    right: 90,
-                    height: 32,
+                    top: d < 4 ? 42 : 144,
+                    left: 0,
+                    right: 0,
                     child: Center(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(16),
-                          color: const Color(0xff142130),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              DialBattery(t, width: 35, zh: state.zh),
-                              if (d < 4) ...[
-                                const SizedBox(width: 5),
-                                Text(
-                                  battery,
-                                  textScaler: TextScaler.noScaling,
-                                  style: const TextStyle(
-                                    color: Color(0xffedf4fa),
-                                    fontSize: 20,
-                                    height: 1.5,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
+                      child: DialBattery(
+                        t,
+                        width: d < 4 ? 48 : 144,
+                        zh: state.zh,
                       ),
                     ),
                   ),
                   label(rotary ? 124 : 115, '$phone  ·  $voice'),
-                  label(rotary ? 176 : 173, value, primary: true),
+                  if (d < 4) label(rotary ? 176 : 173, value, primary: true),
                   label(277, detail),
                   if (rotary) ...[
                     // Cover the old page markers baked into the OJoy assets.
@@ -156,9 +130,13 @@ class DialPreview extends StatelessWidget {
                       child: ColoredBox(color: Color(0xff080c10)),
                     ),
                     label(409, '转动选场景 · 点中间快调'),
-                    for (var i = 0; i < kDialThemes.length; i++)
+                    for (
+                      var i = 0;
+                      i < (state.weatherCapable ? kDialThemes.length : 6);
+                      i++
+                    )
                       Positioned(
-                        left: 186 + 19.0 * i,
+                        left: (state.weatherCapable ? 177 : 186) + 19.0 * i,
                         top: 428,
                         width: i == d ? 15 : 8,
                         height: 5,
@@ -224,4 +202,225 @@ class _Gauge extends CustomPainter {
       dial.id != old.dial.id ||
       roll != old.roll ||
       brightness != old.brightness;
+}
+
+class _WeatherFace extends StatelessWidget {
+  final AppState state;
+  final double size;
+  final Color accent;
+  const _WeatherFace(this.state, this.size, this.accent);
+
+  @override
+  Widget build(BuildContext context) {
+    final forecast = state.forecast;
+    final h = forecast?.hours.first;
+    final zh = state.zh;
+    const ink = Color(0xffedf4fa), muted = Color(0xff91a6ba);
+    const symbols = [
+      Icons.wb_sunny_rounded,
+      Icons.nightlight_round,
+      Icons.wb_cloudy_rounded,
+      Icons.cloud_rounded,
+      Icons.water_drop_rounded,
+      Icons.ac_unit_rounded,
+      Icons.thunderstorm_rounded,
+      Icons.foggy,
+      Icons.grain_rounded,
+      Icons.cloud_outlined,
+    ];
+    final kind = (h?['kind'] as int?) ?? 9;
+    final stale = state.weatherError != null || forecast?.stale == true;
+    Widget line(double y, String text, Color color) => Positioned(
+      top: y,
+      left: 62,
+      right: 62,
+      height: 36,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          text,
+          maxLines: 1,
+          textScaler: TextScaler.noScaling,
+          style: TextStyle(
+            fontSize: 21,
+            fontWeight: FontWeight.w500,
+            color: color,
+          ),
+        ),
+      ),
+    );
+    Widget action(double x, String text, bool primary) => Positioned(
+      left: x,
+      top: 303,
+      width: 114,
+      height: 80,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: primary ? accent : const Color(0xff142130),
+          borderRadius: BorderRadius.circular(24),
+        ),
+        child: Center(
+          child: Text(
+            text,
+            textScaler: TextScaler.noScaling,
+            style: TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.w600,
+              color: primary ? Colors.black : ink,
+            ),
+          ),
+        ),
+      ),
+    );
+    return SizedBox.square(
+      dimension: size,
+      child: ClipOval(
+        child: FittedBox(
+          child: Container(
+            width: 466,
+            height: 466,
+            color: const Color(0xff080e16),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned(
+                  left: -7,
+                  top: -7,
+                  width: 480,
+                  height: 480,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: Padding(
+                          padding: const EdgeInsets.all(17),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: const Color(0xff224357),
+                                width: 3,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        top: 42,
+                        left: 216,
+                        child: DialBattery(state.telemetry, width: 48, zh: zh),
+                      ),
+                      line(
+                        68,
+                        forecast?.place(zh) ?? (zh ? '天气预报' : 'Weather'),
+                        accent,
+                      ),
+                      if (forecast != null)
+                        line(
+                          100,
+                          "${stale ? (zh ? '上次预报' : 'Last forecast') : (zh ? '现在' : 'Now')}  ·  ${forecast.condition(0, zh)}",
+                          muted,
+                        ),
+                      Positioned(
+                        top: 141,
+                        left: 106,
+                        child: kind == 2 || kind == 9
+                            ? const SizedBox.square(
+                                dimension: 78,
+                                child: Stack(
+                                  children: [
+                                    Positioned(
+                                      right: 1,
+                                      top: 7,
+                                      child: Icon(
+                                        Icons.circle,
+                                        size: 37,
+                                        color: Color(0xffffd474),
+                                      ),
+                                    ),
+                                    Positioned(
+                                      top: 2,
+                                      child: Icon(
+                                        Icons.cloud_rounded,
+                                        size: 78,
+                                        color: ink,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            : Icon(
+                                symbols[kind],
+                                size: 78,
+                                color: kind == 0
+                                    ? const Color(0xffffcf6a)
+                                    : kind >= 4 && kind < 9
+                                    ? accent
+                                    : ink,
+                              ),
+                      ),
+                      Positioned(
+                        top: 134,
+                        left: 185,
+                        width: 200,
+                        height: 86,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            h == null ? '--' : '${h['temp']}°',
+                            textScaler: TextScaler.noScaling,
+                            style: const TextStyle(
+                              height: 1.1,
+                              fontSize: 76,
+                              fontWeight: FontWeight.w600,
+                              color: ink,
+                            ),
+                          ),
+                        ),
+                      ),
+                      line(
+                        214,
+                        h == null
+                            ? (state.weatherBusy
+                                  ? (zh ? '正在获取天气' : 'Updating…')
+                                  : (zh ? '请选择城市' : 'Choose a city'))
+                            : "${zh ? '湿度' : 'Humidity'} ${h['humidity']}%    ·    ${zh ? '风速' : 'Wind'} ${h['wind']} km/h",
+                        ink,
+                      ),
+                      line(
+                        251,
+                        forecast == null
+                            ? 'MET Norway'
+                            : "24 h    ${forecast.data['low']}° ~ ${forecast.data['high']}°   ·   MET Norway",
+                        muted,
+                      ),
+                      action(59, zh ? '灯光' : 'Lights', false),
+                      action(182, zh ? '语音' : 'Voice', true),
+                      action(307, zh ? '设置' : 'Settings', false),
+                      line(
+                        390,
+                        zh
+                            ? '转动看预报 · 点按回现在'
+                            : 'Turn for forecast · Tap for now',
+                        muted,
+                      ),
+                      for (var i = 0; i < 7; ++i)
+                        Positioned(
+                          left: 177 + i * 19.0,
+                          top: 428,
+                          width: i == 6 ? 15 : 8,
+                          height: 5,
+                          child: ColoredBox(
+                            color: i == 6 ? accent : const Color(0xff283a4c),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

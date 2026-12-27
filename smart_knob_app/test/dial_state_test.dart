@@ -8,6 +8,7 @@ import 'package:smart_knob_app/ble/ble_manager.dart';
 import 'package:smart_knob_app/ble/protocol.dart';
 import 'package:smart_knob_app/i18n/strings.dart';
 import 'package:smart_knob_app/models/knob_models.dart';
+import 'package:smart_knob_app/models/weather.dart';
 import 'package:smart_knob_app/models/lamp.dart';
 import 'package:smart_knob_app/screens/device_screen.dart';
 import 'package:smart_knob_app/widgets/power_icon.dart';
@@ -456,23 +457,15 @@ void main() {
     },
   );
 
-  test('USB and voltage trend never imply verified charging', () {
-    telemetry({'bat': 51, 'chg': true});
-    expect(state.telemetry.powerLabel(true), '充电中');
-    telemetry({'bat': 58, 'bat_mv': 3840, 'chg': null, 'pwr': 'usb'});
-    expect(state.telemetry.charging, isFalse);
-    expect(state.telemetry.powerLabel(true), 'USB 已连');
-    telemetry({'dial': 2});
-    expect(state.telemetry.powerLabel(true), 'USB 已连');
-    expect(state.telemetry.batteryMv, 3840);
-    telemetry({'bat': 59, 'chg': null, 'pwr': 'rise'});
-    expect(state.telemetry.powerLabel(true), '疑似充电');
-    expect(state.telemetry.charging, isFalse);
-    telemetry({'bat': null, 'chg': null});
-    expect(state.telemetry.batteryMv, isNull);
-    expect(state.telemetry.powerLabel(true), isEmpty);
-    telemetry({'bat': 100, 'pwr': 'bat'});
-    expect(state.telemetry.powerLabel(true), isEmpty);
+  test('Old telemetry keeps a stable level across the boundary', () {
+    telemetry({'bat': 40, 'pwr': 'usb'});
+    expect(state.telemetry.batteryBars, 2);
+    telemetry({'bat': 41, 'pwr': 'bat'});
+    expect(state.telemetry.batteryBars, 2);
+    telemetry({'bat': 43, 'pwr': 'rise'});
+    expect(state.telemetry.batteryBars, 3);
+    telemetry({'bat': null});
+    expect(state.telemetry.batteryBars, isNull);
   });
 
   test(
@@ -545,13 +538,66 @@ void main() {
     expect(ble.writes, isEmpty);
   });
 
-  test('dial IDs use one byte in 0..5 and reject invalid telemetry', () {
+  testWidgets('Weather uses a live preview and keeps older dials protected', (
+    tester,
+  ) async {
+    state.previewDial(6);
+    state.pushDialToKnob(6);
+    expect(ble.writes, isEmpty);
+    telemetry({'weather': true, 'dial': 6, 'bars': 3, 'bat': 50});
+    expect(state.weatherCapable, isTrue);
+    expect(state.telemetry.activeDialId, 6);
+    final data = <String, dynamic>{
+      'state': 'ok',
+      'city': {'name': 'Chengdu', 'zh': '成都', 'id': 1815286},
+      'low': 12,
+      'high': 24,
+      'hours': List.generate(
+        4,
+        (i) => {'temp': 18 + i, 'humidity': 76, 'wind': 7, 'kind': 2},
+      ),
+    };
+    state.forecast = Forecast(data);
+    final packet = Protocol.weather(data);
+    expect(packet[1], 0x3f);
+    expect((packet[2] << 8) + packet[3], packet.length - 4);
+    expect(jsonDecode(utf8.decode(packet.sublist(4))), data);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DialPreview(state: state, dial: kDialThemes[6], size: 260),
+        ),
+      ),
+    );
+    expect(find.text('成都'), findsOneWidget);
+    expect(find.text('18°'), findsOneWidget);
+    expect(find.text('50%'), findsNothing);
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: DialsScreen(state: state)),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('更换城市'), findsOneWidget);
+    expect(find.text('+9 h'), findsOneWidget);
+    expect(find.textContaining('点中央快调'), findsNothing);
+    expect(tester.takeException(), isNull);
+    state.setConn(ConnState.disconnected);
+    expect(state.forecast, isNull);
+    expect(state.weatherCapable, isFalse);
+  });
+
+  test('dial IDs use one byte in 0..6 and reject invalid telemetry', () {
     for (final theme in kDialThemes) {
       expect(Protocol.setDial(theme.id), [0xa5, 0x34, 0, 1, theme.id]);
     }
     expect(() => Protocol.setDial(-1), throwsRangeError);
-    expect(() => Protocol.setDial(6), throwsRangeError);
-    for (final invalid in [-1, 6, 256, 2.5, '2', null]) {
+    expect(() => Protocol.setDial(7), throwsRangeError);
+    for (final invalid in [-1, 7, 256, 2.5, '2', null]) {
       telemetry({'dial': invalid});
       expect(state.telemetry.activeDialId, -1);
     }
@@ -640,17 +686,13 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  test('Charging hint respects full battery, unknown and unplug', () {
-    telemetry({'bat': 72, 'pwr': 'usb', 'chg': null});
-    expect(state.telemetry.chargeHint, isTrue);
-    telemetry({'bat': 72, 'pwr': 'bat', 'chg': null});
-    expect(state.telemetry.chargeHint, isFalse);
-    telemetry({'bat': null, 'pwr': 'usb', 'chg': null});
-    expect(state.telemetry.chargeHint, isFalse);
-    telemetry({'bat': 73, 'pwr': 'rise', 'chg': null});
-    expect(state.telemetry.chargeHint, isTrue);
-    telemetry({'bat': 100, 'pwr': 'bat', 'chg': true});
-    expect(state.telemetry.chargeHint, isTrue);
+  test('Use dial segments when available and reset on disconnect', () {
+    telemetry({'bat': 41, 'bars': 2, 'chg': true});
+    expect(state.telemetry.batteryBars, 2);
+    telemetry({'dial': 4});
+    expect(state.telemetry.batteryBars, 2);
+    state.setConn(ConnState.disconnected);
+    expect(state.telemetry.batteryBars, isNull);
   });
 
   testWidgets('Voice selection is staged and cancel never changes the dial', (
@@ -823,44 +865,45 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('Power sheet follows USB and disconnection without commands', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(320, 680);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    state.synced = true;
-    telemetry({
-      'kfw': 'fls32-1.0.0-rc10',
-      'bat': 50,
-      'bat_mv': 3750,
-      'pwr': 'bat',
-      'test': true,
-      'dial': 0,
-    });
-    await tester.pumpWidget(MaterialApp(home: MainShell(state: state)));
-    await tester.tap(find.byType(DialBattery).first);
-    await tester.pumpAndSettle();
-    expect(find.text('3.75 V'), findsNothing);
-    expect(find.text('50%'), findsWidgets);
-    expect(find.text('未检测到充电'), findsOneWidget);
-    telemetry({'bat': 50, 'bat_mv': 4010, 'pwr': 'usb', 'test': true});
-    await tester.pumpAndSettle();
-    expect(find.text('已连接 USB'), findsOneWidget);
-    expect(find.text('4.01 V'), findsNothing);
-    expect(find.text('50%'), findsWidgets);
-    state.setConn(ConnState.disconnected);
-    await tester.pumpAndSettle();
-    expect(find.text('已断开连接'), findsOneWidget);
-    expect(find.text('4.01 V'), findsNothing);
-    expect(ble.writes, isEmpty);
-    await tester.tap(find.text('查看设备'));
-    await tester.pumpAndSettle();
-    expect(find.byType(DeviceScreen), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  testWidgets(
+    'Power sheet ignores USB hints and handles disconnect without commands',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 680);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      state.synced = true;
+      telemetry({
+        'kfw': 'fls32-1.0.0-rc10',
+        'bat': 50,
+        'bat_mv': 3750,
+        'pwr': 'bat',
+        'test': true,
+        'dial': 0,
+      });
+      await tester.pumpWidget(MaterialApp(home: MainShell(state: state)));
+      await tester.tap(find.byType(DialBattery).first);
+      await tester.pumpAndSettle();
+      expect(find.text('3.75 V'), findsNothing);
+      expect(find.text('50%'), findsNothing);
+      expect(find.text('未检测到充电'), findsNothing);
+      telemetry({'bat': 50, 'bat_mv': 4010, 'pwr': 'usb', 'test': true});
+      await tester.pumpAndSettle();
+      expect(find.text('已连接 USB'), findsNothing);
+      expect(find.text('4.01 V'), findsNothing);
+      expect(find.text('50%'), findsNothing);
+      state.setConn(ConnState.disconnected);
+      await tester.pumpAndSettle();
+      expect(find.text('已断开连接'), findsOneWidget);
+      expect(find.text('4.01 V'), findsNothing);
+      expect(ble.writes, isEmpty);
+      await tester.tap(find.text('查看设备'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DeviceScreen), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('A slow dial swipe survives telemetry without applying', (
     tester,
@@ -920,7 +963,6 @@ void main() {
     expect(find.textContaining('疑似充电'), findsNothing);
     expect(find.text('4.21 V'), findsNothing);
     expect(find.byType(DialBattery), findsWidgets);
-    expect(state.telemetry.chargeHint, isFalse);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

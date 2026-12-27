@@ -151,21 +151,7 @@ class _MainShellState extends State<MainShell> {
                   onTap: () => showDialPower(context, st),
                   bg: AppColors.surface,
                   border: AppColors.border,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      DialBattery(tel, width: 21, zh: st.zh),
-                      const SizedBox(width: 4),
-                      Text(
-                        tel.batteryPct == null ? '--' : '${tel.batteryPct}%',
-                        style: const TextStyle(
-                          color: AppColors.textHi,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
+                  child: DialBattery(tel, width: 32, zh: st.zh),
                 ),
                 const SizedBox(width: 5),
               ],

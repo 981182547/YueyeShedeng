@@ -8,6 +8,7 @@ enum DialStyle {
   spider,  // 3: 美漫红蓝蛛网（含爆闪漫画特效）
   minimal, // 4: 极简纯色大数字
   camp,    // 5: 营地极光星轨
+  weather,
 }
 
 class DialTheme {
@@ -87,6 +88,12 @@ const List<DialTheme> kDialThemes = [
     tagZh: '露营氛围',
     tagEn: 'Ambient',
     accent: Color(0xFFBCACF7),
+  ),
+  DialTheme(
+    id: 6, style: DialStyle.weather,
+    nameZh: '天气预报', nameEn: 'Weather',
+    tagZh: '转动看预报', tagEn: 'Hourly outlook',
+    accent: Color(0xFF70D8EE),
   ),
 ];
 
@@ -241,6 +248,7 @@ class KnobTelemetry {
 
   const KnobTelemetry({
     this.batteryPct,
+    this.reportedBars,
     this.charging = false,
     this.powerSource = '',
     this.batteryMv,
@@ -267,18 +275,25 @@ class KnobTelemetry {
     if (rc != null) return (int.tryParse(rc[1]!) ?? 0) >= 9;
     return knobFw.startsWith('fls32-1.') && !knobFw.startsWith('fls32-1.0.0-');
   }
-  String powerLabel(bool zh) {
-    if (charging) return zh ? '充电中' : 'Charging';
-    if (powerSource == 'usb') return zh ? 'USB 已连' : 'USB';
-    if (chargeHint && powerSource == 'rise') return zh ? '疑似充电' : 'Likely charging';
-    return '';
+  // RC11 sends the same stable segments shown by the dial. On earlier
+  // devices keep the last level through small changes near a boundary.
+  final int? reportedBars;
+  int? get batteryBars => reportedBars ?? _bars(batteryPct, null);
+  static int? _bars(int? pct, int? last) {
+    if (pct == null || pct < 0 || pct > 100) return null;
+    if (pct == 0) return 0;
+    if (last != null && last > 0 && pct > (last-1)*20-3 && pct < last*20+3) return last;
+    return (pct+19) ~/ 20;
   }
-
-  bool get chargeHint => charging ||
-      (batteryPct != null && batteryPct! < 100 &&
-       (powerSource == 'usb' || powerSource == 'rise'));
-  IconData get powerIcon => chargeHint
-      ? Icons.battery_charging_full_rounded : Icons.battery_std_rounded;
+  String batteryLevel(bool zh) => switch (batteryBars) {
+    0 => zh ? '即将耗尽' : 'Empty',
+    1 => zh ? '偏低' : 'Low',
+    2 => zh ? '较少' : 'Fair',
+    3 => zh ? '适中' : 'Medium',
+    4 => zh ? '较多' : 'High',
+    5 => zh ? '充足' : 'Very high',
+    _ => '--',
+  };
   bool get lowVehicleBattery => (vehicleVolts ?? double.infinity) < 11.6;
   bool get lowMotorBattery => (vehicleVolts ?? double.infinity) < 11.8;
   bool get hasAttitude => rollDeg != null && pitchDeg != null;
@@ -287,6 +302,7 @@ class KnobTelemetry {
 
   KnobTelemetry copyWith({
     int? batteryPct,
+    int? reportedBars,
     bool? charging,
     String? powerSource,
     int? batteryMv,
@@ -304,6 +320,7 @@ class KnobTelemetry {
     String? rearFw,
   }) =>
       KnobTelemetry(
+        reportedBars: clearBattery ? null : reportedBars ?? (batteryPct == null ? batteryBars : _bars(batteryPct, batteryBars)),
         batteryPct: clearBattery ? null : batteryPct ?? this.batteryPct,
         charging: charging ?? (clearBattery ? false : this.charging),
         powerSource: powerSource ?? (clearBattery ? '' : this.powerSource),

@@ -18,6 +18,17 @@ class CloudApi {
 
   CloudApi({this.baseUrl = productUrl, this.authToken});
 
+  Future<Map<String, dynamic>> weather(String id, {int? cityId, bool clear = false}) =>
+      _request(clear ? 'DELETE' : cityId == null ? 'GET' : 'PUT',
+        '/api/v1/devices/${Uri.encodeComponent(id)}/weather',
+        body: cityId == null ? null : {'city_id': cityId});
+
+  Future<List<Map<String, dynamic>>> cities(String id, String query) async {
+    final data = await _request('POST','/api/v1/devices/${Uri.encodeComponent(id)}/weather-cities',
+      body: {'query': query});
+    return (data['cities'] as List).cast<Map<String,dynamic>>();
+  }
+
   Future<Map<String, dynamic>> bindingChallenge(
     String deviceId,
     String clientId,

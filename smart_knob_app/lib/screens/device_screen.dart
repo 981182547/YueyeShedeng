@@ -183,12 +183,13 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       borderRadius: BorderRadius.circular(14),
                       child: _TelemetryTile(
                         label: s.knobBattery,
-                        value: st.isConnected && tel.batteryPct != null
-                            ? '${tel.batteryPct}%'
-                            : '--',
-                        icon: tel.powerIcon,
+                        value: st.isConnected ? '' : '--',
+                        icon: Icons.battery_std_rounded,
                         leading: st.isConnected
-                            ? DialBattery(tel, width: 28, zh: st.zh)
+                            ? SizedBox(
+                                height: 40,
+                                child: Center(child: DialBattery(tel, width: 46, zh: st.zh)),
+                              )
                             : null,
                         color: st.isConnected ? Colors.white : AppColors.textLo,
                       ),
@@ -1235,17 +1236,19 @@ class _TelemetryTile extends StatelessWidget {
       child: Column(
         children: [
           leading ?? Icon(icon, size: 17, color: color),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            style: TextStyle(
-              color: color,
-              fontSize: 13.5,
-              fontWeight: FontWeight.w800,
+          if (value.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              value,
+              style: TextStyle(
+                color: color,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          ],
           const SizedBox(height: 2),
           Text(
             label,

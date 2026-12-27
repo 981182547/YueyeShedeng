@@ -6,6 +6,8 @@ import '../models/knob_models.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import '../widgets/dial_preview.dart';
+import '../widgets/weather_panel.dart';
+import '../models/weather.dart';
 
 class DialsScreen extends StatelessWidget {
   final AppState state;
@@ -18,6 +20,7 @@ class DialsScreen extends StatelessWidget {
     final zh = st.zh;
     final dial = kDialThemes[st.selectedDialId];
     final active = st.telemetry.activeDialId;
+    final weather = dial.id == weatherDialId;
     final applied = st.isConnected && dial.id == active;
     final pending = st.pendingDialId != null;
     final size = math.min(274.0, MediaQuery.sizeOf(context).width * .67);
@@ -114,11 +117,12 @@ class DialsScreen extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 16),
+                if (weather) WeatherPanel(st),
                 SizedBox(
                   height: 52,
                   width: double.infinity,
                   child: FilledButton(
-                    onPressed: pending || applied || !st.canControl
+                    onPressed: pending || applied || !st.canControl || (weather && !st.canApplyWeather)
                         ? null
                         : () => st.pushDialToKnob(dial.id),
                     style: FilledButton.styleFrom(
@@ -167,7 +171,12 @@ class DialsScreen extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (st.isConnected && st.telemetry.rotaryShortcuts) ...[
+                if (weather && st.weatherCapable) ...[
+                  const SizedBox(height:12),
+                  Text(zh?'旋转查看未来 3、6、9 小时，点中央回到现在。圆屏连上 Wi-Fi 后可独立更新。':
+                    'Turn for the next 3, 6 or 9 hours. Tap to return to now. Connect the dial to Wi-Fi for automatic updates.',
+                    style: const TextStyle(color:AppColors.textLo,height:1.45,fontSize:13)),
+                ] else if (!weather && st.isConnected && st.telemetry.rotaryShortcuts) ...[
                   const SizedBox(height: 12),
                   Text(
                     zh ? '圆屏上转动选场景，点中央快调，左右滑换表盘。' : 'On the device, turn to preview scenes, tap the center to adjust, or swipe to switch dials.',
@@ -179,10 +188,13 @@ class DialsScreen extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 18),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(s.dialGallery, style: _heading),
-                ),
+                Row(children:[
+                  Expanded(child:Text(s.dialGallery, style: _heading)),
+                  if(!weather) TextButton.icon(
+                    onPressed:()=>st.previewDial(weatherDialId),
+                    icon:const Icon(Icons.cloud_outlined,size:19),
+                    label:Text(zh?'天气':'Weather')),
+                ]),
                 const SizedBox(height: 10),
                 GridView.count(
                   shrinkWrap: true,
