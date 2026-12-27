@@ -7,7 +7,8 @@ concurrency: ridgedial-testflight
 jobs:
   upload:
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-latest
+    # Keep an Intel fallback available when the arm64 queue is saturated.
+    runs-on: macos-26-intel
     timeout-minutes: 45
     defaults:
       run:
