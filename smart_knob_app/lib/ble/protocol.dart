@@ -20,6 +20,7 @@ class Protocol {
   static const fwVersionKnob = 21;
 
   // ---- 基础控灯（App -> 设备，兼容 2.0） ----
+  static const opAltitude = 0x60;
   static const opText = 0x01;
   static const opSetVoiceServer = 0x3a;
   static const opVoiceEvent = 0x3b;
@@ -105,6 +106,23 @@ class Protocol {
 
   static Uint8List wifiConnect(String ssid, String password) =>
       jsonFrame(opWifiConnect, {'ssid': ssid, 'pwd': password});
+
+  static Uint8List altitude(int? metres, int seconds) {
+    if (metres == null) return frame(opAltitude, const [1, 0, 0, 0]);
+    if (metres < -500 || metres > 10000 || seconds < 1 || seconds > 15) {
+      throw ArgumentError('Invalid altitude or expiry');
+    }
+    return frame(opAltitude, [1, seconds, (metres >> 8) & 255, metres & 255]);
+  }
+
+  // Only called for an altitude frame, immediately before the queued write.
+  static Uint8List? pendingAltitude(Uint8List frame, int elapsedMs) {
+    if (frame.length != 8 || frame[4] != 1 || elapsedMs < 0) return null;
+    if (frame[5] == 0) return frame;
+    final remaining = frame[5] - elapsedMs ~/ 1000;
+    if (remaining <= 0) return null;
+    return Uint8List.fromList(frame)..[5] = remaining;
+  }
 
   static Uint8List weather(Map<String, dynamic> forecast) => jsonFrame(0x3f, forecast);
 

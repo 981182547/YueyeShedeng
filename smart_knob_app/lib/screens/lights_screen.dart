@@ -170,7 +170,7 @@ class LightsScreen extends StatelessWidget {
                   child: Text(
                     state.testBoard
                         ? (state.zh
-                              ? '仅同步圆屏设置，未接实灯'
+                              ? '仅同步设备设置，未接实灯'
                               : 'Dial settings only. No lamp output.')
                         : state.zh
                         ? '应用到已亮灯组和下次开灯'
@@ -889,7 +889,7 @@ class _ConnectDial extends StatelessWidget {
     final known = state.savedDeviceId?.isNotEmpty == true;
     final retry = idle && known && state.ble != null;
     final title = idle
-        ? (zh ? '连接圆屏' : 'Connect your dial')
+        ? (zh ? '连接设备' : 'Connect your dial')
         : state.canControl
         ? state.s.syncing
         : state.linkLabel;
@@ -897,11 +897,11 @@ class _ConnectDial extends StatelessWidget {
         ? (known
               ? state.boundDeviceName
               : zh
-              ? '打开圆屏并靠近手机，连接后即可控灯。'
+              ? '打开设备并靠近手机，连接后即可控灯。'
               : 'Turn on the dial and keep it near your phone.')
         : state.isConnected && !state.canControl
         ? state.controlHint
-        : (zh ? '等待圆屏返回灯光状态' : 'Waiting for light settings from the dial');
+        : (zh ? '等待设备返回灯光状态' : 'Waiting for light settings from the dial');
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(28),

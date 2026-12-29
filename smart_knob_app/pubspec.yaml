@@ -1,8 +1,8 @@
 name: smart_knob_app
-description: "RidgeDial · 小北智控，车载圆屏旋钮配套应用"
+description: "RidgeDial · 小北智控，车载圆屏和横屏配套应用"
 publish_to: 'none'
 
-version: 1.1.9+17
+version: 1.2.2+20
 
 environment:
   sdk: ^3.13.0
@@ -16,6 +16,8 @@ dependencies:
   permission_handler: 12.0.0
   shared_preferences: ^2.5.5
   audioplayers: ^6.8.1
+  image: ^4.5.4
+  image_picker: ^1.1.2
   crypto: ^3.0.6
   flutter_secure_storage: 10.3.4
 

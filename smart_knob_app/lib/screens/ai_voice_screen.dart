@@ -74,7 +74,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
       (r) => r.id == state.aiRoleId,
       orElse: () => kAiRoles.first,
     );
-    final fls = state.telemetry.knobFw.toLowerCase().startsWith('fls32');
+    final fls = state.isEp50 || state.telemetry.knobFw.toLowerCase().startsWith('fls32');
     final live = onlineAi && state.canControl;
     final wake = state.wakeStatus;
     final supportsWake = fls && live && wake.isNotEmpty;
@@ -82,7 +82,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
     final ready =
         wake == tone.id && !state.aiConfigPending && !state.aiConfigDiverged;
     final wakeInfo = muted
-        ? (zh ? '圆屏静音，调高音量即可听到回复' : 'Raise dial volume to hear replies')
+        ? (zh ? (state.isEp50 ? '方屏静音，调高音量即可听到回复' : '圆屏静音，调高音量即可听到回复') : 'Raise dial volume to hear replies')
         : state.aiConfigDiverged
         ? (zh ? '等待云端确认音色' : 'Waiting for cloud confirmation')
         : wake == 'legacy'
@@ -136,11 +136,11 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                         const SizedBox(height: 3),
                         Text(
                           !state.isConnected
-                              ? (zh ? '请先连接圆屏' : 'Connect your dial')
+                              ? (zh ? '请先连接设备' : 'Connect your dial')
                               : !state.aiEnabled
                               ? (zh ? '语音已关闭' : 'Voice off')
                               : live
-                              ? (zh ? '圆屏语音在线' : 'Voice online')
+                              ? (zh ? '设备语音在线' : 'Voice online')
                               : (zh ? '语音未连接' : 'Voice offline'),
                           style: TextStyle(
                             fontSize: 12,
@@ -237,7 +237,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
             contentPadding: EdgeInsets.zero,
             title: Text(
               state.aiConfigPending
-                  ? (zh ? '正在同步圆屏和云端' : 'Syncing device and cloud')
+                  ? (zh ? '正在同步设备和云端' : 'Syncing device and cloud')
                   : (zh ? '语音设置尚未同步' : 'Voice settings out of sync'),
             ),
             trailing: state.aiConfigPending
@@ -281,7 +281,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   ),
                   if (state.voiceActive)
                     Text(
-                      zh ? '圆屏对话中' : 'On dial',
+                      zh ? '设备对话中' : 'On dial',
                       style: const TextStyle(
                         fontSize: 12,
                         color: AppColors.online,
@@ -526,7 +526,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
             style: const TextStyle(color: AppColors.textHi, fontSize: 13),
           ),
           subtitle: Text(
-            zh ? '只影响手机，圆屏音量独立调节' : 'Dial volume is independent',
+            zh ? '只影响手机，设备音量独立调节' : 'Dial volume is independent',
             style: const TextStyle(color: AppColors.textLo, fontSize: 11),
           ),
           activeTrackColor: AppColors.online,
@@ -1096,7 +1096,7 @@ class _DialVolumeState extends State<_DialVolume> {
         ),
         const SizedBox(width: 8),
         Text(
-          st.zh ? '圆屏音量' : 'Dial volume',
+          st.zh ? (st.isEp50 ? '方屏音量' : '圆屏音量') : 'Dial volume',
           style: const TextStyle(color: AppColors.textLo, fontSize: 13),
         ),
         Expanded(
@@ -1325,7 +1325,7 @@ class _SoundPickerState extends State<_SoundPicker> {
                   Text(
                     !st.canEditVoice || st.boundDeviceId != device
                         ? (zh
-                              ? '连接圆屏并完成同步后可修改'
+                              ? '连接设备并完成同步后可修改'
                               : 'Connect and sync the dial to edit.')
                         : voice
                         ? (zh

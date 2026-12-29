@@ -357,18 +357,18 @@ class _WeatherFace extends StatelessWidget {
                       ),
                       _topBattery(state),
                       line(
-                        68,
+                        64,
                         forecast?.place(zh) ?? (zh ? '天气预报' : 'Weather'),
                         accent,
                       ),
                       if (forecast != null)
                         line(
-                          100,
+                          93,
                           "${stale ? (zh ? '上次预报' : 'Last forecast') : (zh ? '现在' : 'Now')}  ·  ${forecast.condition(0, zh)}",
                           muted,
                         ),
                       Positioned(
-                        top: 141,
+                        top: 125,
                         left: 106,
                         child: kind == 2 || kind == 9
                             ? const SizedBox.square(
@@ -406,7 +406,7 @@ class _WeatherFace extends StatelessWidget {
                               ),
                       ),
                       Positioned(
-                        top: 134,
+                        top: 121,
                         left: 185,
                         width: 200,
                         height: 86,
@@ -425,7 +425,7 @@ class _WeatherFace extends StatelessWidget {
                         ),
                       ),
                       line(
-                        214,
+                        205,
                         h == null
                             ? (state.weatherBusy
                                   ? (zh ? '正在获取天气' : 'Updating…')
@@ -434,12 +434,14 @@ class _WeatherFace extends StatelessWidget {
                         ink,
                       ),
                       line(
-                        251,
+                        234,
                         forecast == null
                             ? 'MET Norway'
                             : "24 h    ${forecast.data['low']}° ~ ${forecast.data['high']}°   ·   MET Norway",
                         muted,
                       ),
+                      if (state.altitude.metres != null)
+                        line(264, "${zh ? '当前海拔' : 'Current altitude'}   ${state.altitude.metres} m", accent),
                       action(59, zh ? '灯光' : 'Lights', false),
                       action(182, zh ? '语音' : 'Voice', true),
                       action(307, zh ? '设置' : 'Settings', false),

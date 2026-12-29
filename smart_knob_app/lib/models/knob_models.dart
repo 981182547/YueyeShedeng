@@ -320,7 +320,7 @@ class KnobTelemetry {
     String? rearFw,
   }) =>
       KnobTelemetry(
-        reportedBars: clearBattery ? null : reportedBars ?? (batteryPct == null ? batteryBars : _bars(batteryPct, batteryBars)),
+        reportedBars: clearBattery ? reportedBars : reportedBars ?? (batteryPct == null ? batteryBars : _bars(batteryPct, batteryBars)),
         batteryPct: clearBattery ? null : batteryPct ?? this.batteryPct,
         charging: charging ?? (clearBattery ? false : this.charging),
         powerSource: powerSource ?? (clearBattery ? '' : this.powerSource),

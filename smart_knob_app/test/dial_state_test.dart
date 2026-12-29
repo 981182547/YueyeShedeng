@@ -1,3 +1,4 @@
+import 'package:smart_knob_app/features/ep50/desktop.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -136,6 +137,35 @@ void main() {
 
   int requestId() =>
       ByteData.sublistView(Uint8List.fromList(ble.writes.last)).getUint32(4);
+
+  test('EP50 reports its own UI, suppresses rotary commands and clears on disconnect', () async {
+    telemetry({'auth_version':1,'model':'ep50','profile_v':1,'wall_v':1,
+      'did':'12:34:56:78:9a:bc','sync':2,'kfw':'ep50-0.1.0','wall':2,'local_authorized':false});
+    expect(state.isEp50,isTrue);
+    expect(state.ep50.selected,2);
+    expect(state.hasRoundDisplay,isFalse);
+    state.pushDialToKnob(1);
+    expect(ble.writes.where((v)=>v[1]==0x34),isEmpty);
+    state.setConn(ConnState.disconnected);
+    expect(state.isEp50,isFalse);
+    expect(state.ep50.selected,0);
+    expect(state.hasRoundDisplay,isTrue);
+  });
+
+  testWidgets('EP50 compact desktop fits and presents photo, weather and calibration', (tester) async {
+    tester.view.physicalSize=const Size(320,640);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    state.ep50.telemetry({'auth_version':1,'profile_v':1,'model':'ep50','wall_v':1,'kfw':'ep50-0.1.0','did':'12:34:56:78:9a:bc'});
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:Ep50Desktop(state))));
+    expect(find.textContaining('854'),findsOneWidget);
+    await tester.drag(find.byType(ListView).first,const Offset(0,-430));
+    await tester.pump();
+    expect(tester.takeException(),isNull);
+    expect(find.text('地磁校准'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   test('pairing on 0.5.2 allows setup without granting controls', () {
     telemetry({
@@ -536,6 +566,52 @@ void main() {
     expect(state.canJog, isFalse);
     expect(state.camp.parked, isFalse);
     expect(ble.writes, isEmpty);
+  });
+
+  testWidgets('live altitude requires an authorized compatible display, not city binding', (tester) async {
+    const channel = MethodChannel('com.auroraspotlight.knob/altitude');
+    messenger.setMockMethodCallHandler(channel, (call) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const round = {
+      'auth_version': 1, 'sync': 2, 'local_authorized': true, 'weather': true,
+      'kfw': 'fls32-1.0.0-rc15', 'did': '12:34:56:78:9a:bc', 'dial': 6,
+    };
+    telemetry(round);
+    expect(state.canShareAltitude, isFalse);
+    telemetry({...round, 'alt_v': 1, 'local_authorized': false});
+    expect(state.canShareAltitude, isFalse);
+    telemetry({...round, 'alt_v': 1});
+    expect(state.canShareAltitude, isTrue);
+    expect(state.altitudeEnabled, isFalse);
+    expect(state.canApplyWeather, isFalse);
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: DialsScreen(state: state))));
+    expect(find.text('当前海拔'), findsOneWidget);
+    state.setAltitude(true);
+    expect(state.altitude.enabled, isTrue);
+    expect(state.canApplyWeather, isTrue);
+    expect(state.forecast, isNull);
+    telemetry({...round, 'alt_v': 1, 'dial': 0});
+    expect(state.altitude.enabled, isFalse);
+    state.previewDial(6);
+    expect(state.altitude.enabled, isTrue);
+    telemetry({...round, 'alt_v': 1, 'local_authorized': false});
+    expect(state.altitude.enabled, isFalse);
+    telemetry({...round, 'alt_v': 1, 'model': 'ep50', 'profile_v': 1,
+      'wall_v': 1, 'did': '12:34:56:78:9a:bd', 'kfw': 'ep50-0.1.2'});
+    expect(state.isEp50, isTrue);
+    expect(state.canShareAltitude, isTrue);
+    expect(state.altitudeEnabled, isFalse);
+    state.setAltitude(true);
+    expect(state.altitude.enabled, isTrue);
+    state.setConn(ConnState.disconnected);
+    expect(state.altitude.enabled, isFalse);
+    expect(state.canShareAltitude, isFalse);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Weather uses a live preview and keeps older dials protected', (

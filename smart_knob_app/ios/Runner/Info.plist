@@ -44,6 +44,10 @@
 	<!-- 蓝牙权限默认说明（英文兜底；中文环境见 zh-Hans.lproj/InfoPlist.strings）。
 	     审核员会逐条看这几句话，必须讲清楚拿蓝牙干什么用。
 	     iOS 13 及以上只认 Always 这条，Peripheral 是给旧系统兜底的。 -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>选择照片作为方屏壁纸，仅发送到已连接的屏幕。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>With live altitude enabled, RidgeDial uses precise location while open to show your current altitude on the connected display. Only height is sent over Bluetooth.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>RidgeDial uses Bluetooth to pair with your dial, change its display, and adjust brightness and volume.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>

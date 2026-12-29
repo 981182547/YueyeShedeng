@@ -187,7 +187,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: _TelemetryTile(
-                        label: zh ? '圆屏语音' : 'Voice',
+                        label: zh ? '设备语音' : 'Voice',
                         value: st.hardwareVoiceOnline
                             ? (zh ? '在线' : 'Online')
                             : (zh ? '离线' : 'Offline'),
@@ -262,7 +262,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                   child: ListTile(
                     title: Text(
                       tel.knobFw.startsWith('fls32')
-                          ? (zh ? '圆屏与调平' : 'Dial settings')
+                          ? (zh ? '设备与调平' : 'Dial settings')
                           : tel.knobFw,
                       style: const TextStyle(
                         fontSize: 14,
@@ -373,7 +373,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 title: s.wifiCardTitle,
                 subtitle: !st.canProvision
                     ? (zh
-                          ? '连接并授权圆屏后即可配网'
+                          ? '连接并授权设备后即可配网'
                           : 'Connect and authorize your dial first.')
                     : linked
                     ? null
@@ -470,7 +470,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     alignment: Alignment.centerRight,
                     child: TextButton.icon(
                       icon: const Icon(Icons.wifi_off_rounded, size: 17),
-                      label: Text(zh ? '让圆屏忘记此网络' : 'Forget on device'),
+                      label: Text(zh ? '让设备忘记此网络' : 'Forget on device'),
                       onPressed: () async {
                         final device = st.boundDeviceId;
                         final ok = await showDialog<bool>(
@@ -481,7 +481,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                             ),
                             content: Text(
                               zh
-                                  ? '圆屏将断开 ${wifi.ssid} 并删除保存的密码。重新配网前，云端语音不可用。'
+                                  ? '设备将断开 ${wifi.ssid} 并删除保存的密码。重新配网前，云端语音不可用。'
                                   : 'Disconnect ${wifi.ssid} and remove its password. Voice will be offline until Wi-Fi is set up again.',
                             ),
                             actions: [
@@ -630,10 +630,15 @@ class _DeviceScreenState extends State<DeviceScreen> {
           ),
         ),
         const SizedBox(height: 12),
+        if(st.isEp50) Material(type:MaterialType.transparency,child:ListTile(
+          leading:const Icon(Icons.monitor_rounded),
+          title:Text(zh?'EP50 横屏 · 双麦克风':'EP50 · Dual microphones'),
+          subtitle:Text('854 × 480   ·   ${tel.knobFw}'),
+        )),
         if (st.canControl &&
             st.synced &&
             !st.testBoard &&
-            tel.knobFw.isNotEmpty) ...[
+            st.hasRoundDisplay && tel.knobFw.isNotEmpty) ...[
           // 固件 OTA 升级
           _Card(
             child: Column(
@@ -865,15 +870,15 @@ class _DeviceScreenState extends State<DeviceScreen> {
               const SizedBox(height: 6),
               Text(
                 zh
-                    ? '连接设备并配置 Wi-Fi 后自动完成，默认角色和音色可直接使用。更换手机时，请在旋钮屏幕「设置」中选择「允许新手机」。'
-                    : 'Connect your device and set up Wi-Fi. Activation is automatic. To change phones, open Settings > Allow new phone on the knob screen.',
+                    ? '连接设备并配置 Wi-Fi 后自动完成，默认角色和音色可直接使用。更换手机时，请在设备屏幕「设置」中选择「允许新手机」。'
+                    : 'Connect your device and set up Wi-Fi. Activation is automatic. To change phones, open Settings > Allow new phone on the device screen.',
                 style: const TextStyle(color: AppColors.textLo, fontSize: 12),
               ),
             ],
           ),
         ),
         const SizedBox(height: 12),
-        if (!st.testBoard) ...[
+        if (st.hasRoundDisplay && !st.testBoard) ...[
           // 硬件套装适配（纯射灯 4-Tab vs 含露营车尾盒 5-Tab）
           _Card(
             borderColor: st.hasCampModule

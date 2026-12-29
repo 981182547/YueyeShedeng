@@ -1,5 +1,7 @@
 "CFBundleDisplayName" = "小北智控";
 "CFBundleName" = "小北智控";
-"NSBluetoothAlwaysUsageDescription" = "小北智控通过蓝牙连接车载圆屏，让你更换表盘、调节亮度和音量。";
-"NSBluetoothPeripheralUsageDescription" = "小北智控通过蓝牙连接车载圆屏，让你更换表盘、调节亮度和音量。";
-"NSLocalNetworkUsageDescription" = "连接局域网中的小北智控服务器，为圆屏设置语音功能。";
+"NSBluetoothAlwaysUsageDescription" = "小北智控通过蓝牙连接车载屏幕，让你更换表盘或壁纸、调节亮度和音量。";
+"NSBluetoothPeripheralUsageDescription" = "小北智控通过蓝牙连接车载屏幕，让你更换表盘或壁纸、调节亮度和音量。";
+"NSLocalNetworkUsageDescription" = "连接局域网中的小北智控服务器，为车载屏幕设置语音功能。";
+"NSPhotoLibraryUsageDescription" = "选择照片作为已连接的 EP50 方屏壁纸。";
+"NSLocationWhenInUseUsageDescription" = "开启当前海拔后，小北智控在使用期间通过精确定位获取海拔，仅通过蓝牙向车载屏幕发送高度，不上传经纬度。";

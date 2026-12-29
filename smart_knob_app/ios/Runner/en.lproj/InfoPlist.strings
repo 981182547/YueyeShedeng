@@ -3,3 +3,5 @@
 "NSBluetoothAlwaysUsageDescription" = "RidgeDial uses Bluetooth to pair with your dial, change its display, and adjust brightness and volume.";
 "NSBluetoothPeripheralUsageDescription" = "RidgeDial uses Bluetooth to pair with your dial, change its display, and adjust brightness and volume.";
 "NSLocalNetworkUsageDescription" = "Connect to a local RidgeDial server to set up voice features on your dial.";
+"NSPhotoLibraryUsageDescription" = "Choose a photo to use as wallpaper on your connected EP50 display.";
+"NSLocationWhenInUseUsageDescription" = "With live altitude enabled, RidgeDial uses precise location while open to show your current altitude on the connected display. Only height is sent over Bluetooth.";

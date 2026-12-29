@@ -9,6 +9,7 @@ import 'ai_voice_screen.dart';
 import 'camp_screen.dart';
 import 'device_screen.dart';
 import 'dials_screen.dart';
+import '../features/ep50/desktop.dart';
 import 'lights_screen.dart';
 
 /// 主框架：常驻顶栏（品牌、电量、蓝牙连接、电源、中/EN）+ 4 Tab IndexedStack。
@@ -56,7 +57,12 @@ class _MainShellState extends State<MainShell> {
         final pages = <Widget>[
           LightsScreen(state: st),
           if (hasCamp) CampScreen(state: st),
-          DialsScreen(state: st),
+          if (st.isEp50)
+            Ep50Desktop(st,key: ValueKey(st.ep50.session))
+          else if(st.hasRoundDisplay)
+            DialsScreen(state: st)
+          else
+            Center(child:Text(st.zh?'暂不支持此屏幕型号':'Unsupported display')),
           AiVoiceScreen(state: st),
           DeviceScreen(state: st),
         ];
@@ -79,12 +85,12 @@ class _MainShellState extends State<MainShell> {
               label: s.tabCamp,
             ),
           NavigationDestination(
-            icon: const Icon(Icons.watch_outlined),
-            selectedIcon: const Icon(
-              Icons.watch_rounded,
+            icon: Icon(st.hasRoundDisplay ? Icons.watch_outlined : Icons.monitor_outlined),
+            selectedIcon: Icon(
+              st.hasRoundDisplay ? Icons.watch_rounded : Icons.monitor_rounded,
               color: AppColors.accent,
             ),
-            label: s.tabDials,
+            label: st.hasRoundDisplay?s.tabDials:(st.zh?'桌面':'Desktop'),
           ),
           NavigationDestination(
             icon: const Icon(Icons.graphic_eq_outlined),

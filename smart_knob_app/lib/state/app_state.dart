@@ -1,4 +1,6 @@
 import 'dart:async';
+import '../features/ep50/controller.dart';
+import '../features/altitude/live_altitude.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -196,8 +198,20 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
+  late final ep50 = Ep50Controller(
+    (frame) {
+      if (!canControl || !isEp50 || _disposed || ble == null) {
+        return Future.error(StateError('Device session changed'));
+      }
+      return ble!.send(frame,reportErrors:true);
+    },
+    () {if(!_disposed) notifyListeners();},
+  );
+  bool get isEp50 => ep50.active;
+  bool _unknownDisplay = false;
+  bool get hasRoundDisplay => !isEp50 && !_unknownDisplay;
   bool get hasCampModule =>
-      !testBoard && (campModuleDetected || campModuleManual);
+      hasRoundDisplay && !testBoard && (campModuleDetected || campModuleManual);
   bool get vehicleOptions =>
       isConnected && !testBoard && telemetry.frontBoardLinked;
   int defaultLightMode = GroupAct.white;
@@ -225,6 +239,10 @@ class AppState extends ChangeNotifier {
 
   void _cancelSession() {
     _session++;
+    ep50.reset();
+    _altDevice = null;
+    altitude.reset();
+    _unknownDisplay = false;
     _resetWeather();
     _voiceRefresh?.cancel();
     _finishReceipt(false);
@@ -635,7 +653,14 @@ class AppState extends ChangeNotifier {
   void onDeviceMessage(int op, List<int> payload) {
     if (_disposed) return;
     if (conn != ConnState.connected) return;
+    if (op == 0x56) { ep50.ack(payload);return; }
     if (op == Protocol.opInstrument) {
+      if (isEp50 && _accessGranted) {
+        try {
+          final data = jsonDecode(utf8.decode(payload));
+          if (data is Map) ep50.compass(data);
+        } on FormatException { return; }
+      }
       final sample = instrument.receive(payload);
       if (sample == null) return;
       telemetry = telemetry.copyWith(
@@ -807,6 +832,8 @@ class AppState extends ChangeNotifier {
         if (kind == 'local_ready' || kind == 'bound') _accessGranted = true;
         if (event['event'] == 'pairing_required') {
           _accessGranted = false;
+          _altDevice = null;
+          _syncAltitude();
           _requiresNewPhone = true;
           _toast(s.allowNewPhoneHint);
         } else if (event['event'] == 'error') {
@@ -846,6 +873,10 @@ class AppState extends ChangeNotifier {
               voiceProcessingText = '';
             }
           }
+          if (raw['local_authorized'] != true) {
+            _altDevice = null;
+            _syncAltitude();
+          }
           if (_accessGranted) {
             _requiresNewPhone = false;
           } else if (_credentialDevice == raw['did'] &&
@@ -863,11 +894,24 @@ class AppState extends ChangeNotifier {
         final did = raw is Map ? raw['did'] : null;
         if (did is String &&
             RegExp(r'^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$').hasMatch(did)) {
+          final packet = raw as Map;
+          if(packet.containsKey('kfw') || packet.containsKey('profile_v')){
+            ep50.telemetry(packet);
+            _unknownDisplay = !isEp50 && (packet.containsKey('profile_v') ||
+                packet.containsKey('model') || packet['kfw'].toString().startsWith('ep50'));
+            final compatible = isEp50 ||
+                (hasRoundDisplay && packet['kfw'].toString().startsWith('fls32-'));
+            _altDevice = compatible && packet['alt_v'] == 1 &&
+                    packet['auth_version'] == 1 && packet['local_authorized'] == true
+                ? did
+                : null;
+            if(!hasRoundDisplay && pendingDialId!=null)_dialTransfer.cancel();
+          }
           final key = 'hardware_id_${ble?.deviceId ?? savedDeviceId}';
           if (prefs.getString(key) != did) {
             prefs.setString(key, did);
           }
-          if (raw['auth_version'] == 1) unawaited(_identity(raw as Map, did));
+          if (raw['auth_version'] == 1) unawaited(_identity(packet, did));
         }
       } catch (_) {}
     }
@@ -899,6 +943,7 @@ class AppState extends ChangeNotifier {
         if (_brightnessPending == null) brightness = st.brightness;
         boards = st.boards;
         synced = true;
+        _syncAltitude();
         reportCount++;
         notifyListeners();
 
@@ -935,7 +980,8 @@ class AppState extends ChangeNotifier {
           frontFw: t.frontFw,
           rearFw: t.rearFw,
         );
-        if (selectedDialId == weatherDialId || telemetry.activeDialId == weatherDialId) _requestWeatherIfNeeded();
+        _syncAltitude();
+        if (isEp50 || selectedDialId == weatherDialId || telemetry.activeDialId == weatherDialId) _requestWeatherIfNeeded();
         if (telemetry.hasCampCapability) {
           campModuleDetected = true;
         }
@@ -1289,11 +1335,37 @@ class AppState extends ChangeNotifier {
     instrument.level();
   }
 
+  String? _altDevice;
+  bool get canShareAltitude => !_disposed && canControl && _altDevice != null;
+  bool get altitudeEnabled => _altDevice != null &&
+      (prefs.getBool('altitude.$_altDevice') ?? false);
+  late final LiveAltitude altitude = LiveAltitude((frame) {
+    if (!canShareAltitude || ble == null || altitude.device != _altDevice) {
+      return Future<void>.error(StateError('No authorized altitude link'));
+    }
+    return ble!.send(frame, reportErrors: true);
+  }, () {
+    if (!_disposed) notifyListeners();
+  });
+
+  void _syncAltitude() {
+    final wanted = isEp50 || telemetry.activeDialId == weatherDialId ||
+        selectedDialId == weatherDialId;
+    altitude.attach(canShareAltitude ? _altDevice : null, altitudeEnabled && wanted);
+  }
+
+  void setAltitude(bool enabled) {
+    if (!canShareAltitude) return;
+    unawaited(prefs.setBool('altitude.$_altDevice', enabled));
+    _syncAltitude();
+    notifyListeners();
+  }
+
   bool weatherCapable = false, weatherBusy = false;
   bool get weatherReady => weatherCapable && canControl &&
       api.authToken != null && _credentialDevice == boundDeviceId;
-  bool get canApplyWeather => weatherReady && !weatherBusy &&
-      forecast != null && weatherError == null;
+  bool get canApplyWeather => (canShareAltitude && altitudeEnabled) ||
+      (weatherReady && !weatherBusy && forecast != null && weatherError == null);
   Forecast? forecast;
   String? weatherError;
   int _weatherSession = 0;
@@ -1357,11 +1429,13 @@ class AppState extends ChangeNotifier {
     if (!kDialThemes.any((d) => d.id == id)) return;
     _browsing = id != telemetry.activeDialId;
     selectedDialId = id;
+    _syncAltitude();
     if (id == weatherDialId) _requestWeatherIfNeeded();
     notifyListeners();
   }
 
   void pushDialToKnob(int id) {
+    if (!hasRoundDisplay) return;
     if (_disposed || !kDialThemes.any((d) => d.id == id)) return;
     if (pendingDialId != null) return;
     if (id == weatherDialId && !canApplyWeather) return;
@@ -1571,6 +1645,7 @@ class AppState extends ChangeNotifier {
 
   // ---- 固件 OTA ----
   Future<void> checkOtaUpdate() async {
+    if (!hasRoundDisplay) return;
     if (!_requireControl() || testBoard || telemetry.knobFw.isEmpty) return;
     final session = _session;
     ota = ota.copyWith(phase: OtaPhase.checking, progress: 0);
@@ -1596,6 +1671,7 @@ class AppState extends ChangeNotifier {
   }
 
   void startOtaUpgrade() {
+    if (!hasRoundDisplay) return;
     if (!_requireControl() || testBoard || ota.phase != OtaPhase.available) {
       return;
     }
@@ -1879,7 +1955,10 @@ class AppState extends ChangeNotifier {
         context: {
           'battery_v': telemetry.vehicleVolts,
           'battery_bars': telemetry.batteryBars,
-          'test_board': testBoard,
+          if (isEp50) 'display_model': 'ep50',
+          if (isEp50 && ep50.freshHeading != null) 'heading': ep50.freshHeading,
+          if (isEp50) 'front_linked': telemetry.frontBoardLinked,
+          'test_board': testBoard || (isEp50 && !telemetry.frontBoardLinked),
           if (synced) ...{
             'ch_mask': chMask,
             'mode': defaultLightMode,

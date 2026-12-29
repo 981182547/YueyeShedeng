@@ -104,6 +104,7 @@ class BleManager {
   StreamSubscription<List<int>>? _notifySub;
   Future<void> _writeChain = Future.value();
   int _connectionGeneration = 0;
+  int _altitudeRevision = 0;
 
   void _setState(Conn s) {
     _state = s;
@@ -550,7 +551,16 @@ class BleManager {
           : Future.value();
     }
     final generation = _connectionGeneration;
-    final write = _writeChain.then((_) => _write(msg, generation));
+    // Long wallpaper writes must not replay a queue of old positions.
+    final isAltitude = msg.length > 1 && msg[1] == Protocol.opAltitude;
+    final revision = isAltitude ? ++_altitudeRevision : 0;
+    final watch = isAltitude ? (Stopwatch()..start()) : null;
+    final write = _writeChain.then<void>((_) async {
+      if (watch == null) return _write(msg, generation);
+      if (revision != _altitudeRevision) return;
+      final fresh = Protocol.pendingAltitude(msg, watch.elapsedMilliseconds);
+      if (fresh != null) await _write(fresh, generation);
+    });
     _writeChain = write.catchError((e) {
       if (generation == _connectionGeneration) _log(_s.bleSendFailed(e));
     });

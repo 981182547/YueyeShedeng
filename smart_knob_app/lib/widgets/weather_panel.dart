@@ -34,15 +34,49 @@ class WeatherPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final zh = state.zh;
     final f = state.forecast;
+    final height = state.altitude.metres;
+    String label(String cn, String en) => zh ? cn : en;
+    final hint = !state.altitudeEnabled
+        ? label(
+            '用手机精确定位获取海拔。仅在前台通过蓝牙同步高度，不上传经纬度。',
+            'Use precise location in the foreground. Only altitude is shared over Bluetooth, never coordinates.',
+          )
+        : switch (state.altitude.issue) {
+            'denied' => label(
+              '请在手机设置中允许使用期间的精确定位',
+              'Allow precise location while using the app.',
+            ),
+            'disabled' => label('请开启手机定位服务', 'Turn on location services.'),
+            'unavailable' => label(
+              '手机暂时无法提供海拔',
+              'Altitude unavailable on this phone.',
+            ),
+            'link' => label('蓝牙正在重试', 'Retrying Bluetooth transfer.'),
+            'weak' => label(
+              '暂无可靠海拔，请到开阔处再试',
+              'No reliable altitude. Try an open area.',
+            ),
+            _ =>
+              height == null
+                  ? label('正在获取当前位置的海拔…', 'Waiting for a reliable altitude…')
+                  : label(
+                      '来自手机定位，与天气城市无关。请保持 App 在前台。',
+                      'From your phone, independent of the weather city. Keep the app open.',
+                    ),
+          };
     final enabled = state.weatherReady && !state.weatherBusy;
     final note = !state.isConnected
-        ? (zh ? '连接圆屏后可选择城市' : 'Connect your dial to choose a city.')
+        ? (zh ? '连接设备后可选择城市' : 'Connect your dial to choose a city.')
+        : !state.weatherCapable && state.isEp50
+        ? (zh ? '请更新方屏固件以使用天气' : 'Update the display firmware for weather.')
         : !state.weatherCapable
         ? (zh
               ? '天气表盘需要 FLS32 RC11 或更新版本'
               : 'Weather requires FLS32 RC11 or later.')
         : !state.weatherReady
-        ? (zh ? '请先在设备页完成联网和绑定' : 'Finish setup and binding in Device.')
+        ? (zh
+              ? '城市天气需要在设备页完成联网和绑定'
+              : 'City weather needs network setup and binding in Device.')
         : state.weatherError ??
               (f?.stale == true
                   ? (zh
@@ -91,6 +125,31 @@ class WeatherPanel extends StatelessWidget {
             padding: const EdgeInsets.only(top: 6),
             child: Text(note, style: const TextStyle(color: AppColors.textLo)),
           ),
+        if (state.canShareAltitude)
+          Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                label('当前海拔', 'Current altitude') +
+                    (height == null ? '' : '    $height m'),
+              ),
+              subtitle: Text(
+                hint,
+                style: const TextStyle(color: AppColors.textLo, fontSize: 12),
+              ),
+              value: state.altitudeEnabled,
+              onChanged: state.setAltitude,
+            ),
+          )
+        else if (state.canControl && state.weatherCapable)
+          Text(
+            label(
+              '更新屏幕固件后可同步当前海拔',
+              'Update display firmware for live altitude.',
+            ),
+            style: const TextStyle(color: AppColors.textLo, fontSize: 12),
+          ),
         if (f != null)
           Padding(
             padding: const EdgeInsets.only(top: 12),
@@ -138,8 +197,8 @@ class WeatherPanel extends StatelessWidget {
               content: SingleChildScrollView(
                 child: SelectableText(
                   zh
-                      ? '按所选城市中心提供逐小时预报，温度单位为摄氏度。未读取手机定位。\n\n预报来自 MET Norway，已精简并换算。\nhttps://api.met.no/weatherapi/locationforecast/2.0/\n\n城市索引改编自 GeoNames。\nhttps://www.geonames.org/\n\nCC BY 4.0\nhttps://creativecommons.org/licenses/by/4.0/'
-                      : 'Hourly forecasts for the selected city center in °C. No phone location used.\n\nAdapted from MET Norway\nhttps://api.met.no/weatherapi/locationforecast/2.0/\n\nCity index adapted from GeoNames\nhttps://www.geonames.org/\n\nCC BY 4.0\nhttps://creativecommons.org/licenses/by/4.0/',
+                      ? '按所选城市中心提供逐小时预报，温度单位为摄氏度。城市天气无需定位。\n\n预报来自 MET Norway，已精简并换算。\nhttps://api.met.no/weatherapi/locationforecast/2.0/\n\n城市索引改编自 GeoNames。\nhttps://www.geonames.org/\n\nCC BY 4.0\nhttps://creativecommons.org/licenses/by/4.0/'
+                      : 'Hourly forecasts for the selected city center in °C. City weather does not require location.\n\nAdapted from MET Norway\nhttps://api.met.no/weatherapi/locationforecast/2.0/\n\nCity index adapted from GeoNames\nhttps://www.geonames.org/\n\nCC BY 4.0\nhttps://creativecommons.org/licenses/by/4.0/',
                 ),
               ),
               actions: [
