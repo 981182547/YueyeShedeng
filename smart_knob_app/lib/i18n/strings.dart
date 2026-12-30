@@ -4,7 +4,9 @@ enum AppLang { zh, en }
 
 class S {
   final AppLang lang;
-  const S(this.lang);
+  final bool ep50;
+  const S(this.lang, {this.ep50 = false});
+  String get displayName => zh ? (ep50 ? '方屏' : '圆屏') : (ep50 ? 'Display' : 'Dial');
 
   bool get zh => lang == AppLang.zh;
 
@@ -131,7 +133,7 @@ class S {
     'timeout' => zh ? '未收到调平结果，请检查连接后重试' : 'No response. Check the connection.',
     'failed' => zh ? '调平指令发送失败，请重试' : 'Could not send. Retry.',
     'disconnected' => zh ? '连接中断，无法确认调平结果' : 'Disconnected before confirmation',
-    'busy' => zh ? '圆屏正在调平，请等本次完成' : 'Calibration in progress on device.',
+    'busy' => zh ? '设备正在调平，请等本次完成' : 'Calibration in progress on device.',
     'adjustment' => zh ? '未收到设置确认，已显示设备最新值' : 'No confirmation. Showing last device value.',
     _ => zh ? '请停在水平地面，固定设备，归零时保持静止约 2 秒。' : 'Park on level ground. Mount the device and keep still for two seconds.',
   };
@@ -139,8 +141,8 @@ class S {
   String get pitchLabel => zh ? '俯仰' : 'PITCH';
 
   // ── AI 语音页 ─────────────────────────────────────
-  String get aiOnlineTitle => zh ? '圆屏语音' : 'Device voice';
-  String get aiOnlineSub => zh ? '点圆屏「语音」开始，说「拜拜」退出，静默 30 秒自动结束' : 'Tap Voice on the dial. Say goodbye or wait 30 seconds to exit.';
+  String get aiOnlineTitle => zh ? '$displayName语音' : 'Device voice';
+  String get aiOnlineSub => zh ? '点设备上的「语音」开始，说「拜拜」退出，静默 30 秒自动结束' : 'Tap Voice on the device. Say goodbye or wait 30 seconds to exit.';
   String get wakeupWords => zh ? '连续对话' : 'Conversation';
   String get aiRoleTitle => zh ? 'AI 角色人设' : 'AI Persona';
   String get aiToneTitle => zh ? '播报音色' : 'Voice Tone';
@@ -163,14 +165,14 @@ class S {
   String get aiSyncDone => zh ? 'AI 语音配置已同步' : 'AI voice config synced';
   String get planModalTitle => zh ? '在线 AI 语音续费套餐（预览）' : 'AI Voice Plans (Preview)';
   String get planModalNote => zh
-      ? '离线语音、旋钮表盘、蓝牙控灯永久免费。正式支付渠道将在后台上线后启用。'
+      ? '离线语音、屏幕显示、蓝牙控灯永久免费。正式支付渠道将在后台上线后启用。'
       : 'Offline voice, dials & BLE control are always free. Billing activates on launch.';
 
   // ── 设备 / 配网 / OTA 页 ──────────────────────────
   String get bleCardTitle => zh ? '蓝牙连接与设备绑定' : 'Bluetooth & Binding';
   String get scanAndBind => zh ? '搜索 / 切换设备' : 'Scan / Switch';
   String get disconnect => zh ? '断开连接' : 'Disconnect';
-  String get knobBattery => zh ? '旋钮电量' : 'Knob Battery';
+  String get knobBattery => zh ? '设备电量' : 'Device battery';
   String get vehicleBattery => zh ? '前舱电瓶' : 'Car Battery';
   String get frontLink => zh ? '前舱 BLE 链路' : 'Front Link';
   String get rearLink => zh ? '车尾电机盒' : 'Rear Camp Box';
@@ -206,7 +208,7 @@ class S {
   String get campLightAmbient => zh ? '全车暖黄氛围' : 'Camp Amber';
   String get campLightDimSpot => zh ? '关闭刺眼白光' : 'Spots Off';
   String get campLightWork => zh ? '营地照明 50%' : 'Work 50%';
-  String get wifiCardTitle => zh ? '圆屏 Wi-Fi' : 'Dial Wi-Fi';
+  String get wifiCardTitle => '$displayName Wi-Fi';
   String get wifiCardSub => zh
       ? '连接 2.4 GHz 热点，手机离开也可语音对话'
       : 'Use a 2.4 GHz network for standalone voice.';
@@ -223,11 +225,11 @@ class S {
   String get upToDate => zh ? '已是最新版本' : 'Up to date';
   String get serverConfig => zh ? 'FastAPI 后台服务器' : 'FastAPI Backend Server';
   // ── 蓝牙弹层 & 日志 ───────────────────────────────
-  String get pickDevice => zh ? '选择旋钮 / 射灯控制器' : 'Select knob / controller';
+  String get pickDevice => zh ? '选择设备' : 'Select device';
   String get rescan => zh ? '重新搜索' : 'Rescan';
   String get scanningShort => zh ? '正在搜索附近蓝牙设备…' : 'Scanning nearby BLE…';
   String get noDeviceFound => zh
-      ? '未找到设备，请确认圆屏已开机，靠近后点右上角重新搜索。'
+      ? '未找到设备，请确认设备已开机，靠近后点右上角重新搜索。'
       : 'No devices found. Power on the dial, move closer and tap refresh.';
   String get unknownDevice => zh ? '未知设备' : 'Unknown device';
   String get spotlightBadge => zh ? '支持' : 'Match';
@@ -249,7 +251,7 @@ class S {
   String get bleReconnect => zh ? '重新连接' : 'Reconnect';
   String bleStageFailed(String stage, int? code) {
     final detail = code == null || code == 0 ? '' : ' ($code)';
-    return zh ? '$stage失败$detail，请靠近圆屏重试' : '$stage failed$detail. Move closer and retry.';
+    return zh ? '$stage失败$detail，请靠近设备重试' : '$stage failed$detail. Move closer and retry.';
   }
   String get bleLost => zh ? '设备已断开' : 'Device disconnected';
   String bleRetryIn(int sec) => zh ? '$sec 秒后自动重连…' : 'Reconnecting in ${sec}s…';
@@ -273,10 +275,10 @@ class S {
       ? '连接已断开，已取消等待表盘回执'
       : 'Disconnected. Dial confirmation canceled.';
   String get dialConnectFirst => zh
-      ? '请先连接旋钮并等待蓝牙通知就绪'
+      ? '请先连接设备并等待蓝牙通知就绪'
       : 'Connect the knob and wait for BLE notifications first.';
   String get allowNewPhoneHint => zh
-      ? '请在旋钮屏幕「设置」中选择「允许新手机」后重新绑定'
+      ? '请在设备屏幕「设置」中选择「允许新手机」后重新绑定'
       : 'On the knob screen, open Settings > Allow new phone, then bind again.';
   String get attitudeWaiting => zh ? '等待姿态数据' : 'Waiting for attitude data';
   String get voiceProcessing => zh ? '正在处理，请稍候' : 'Processing, please wait';

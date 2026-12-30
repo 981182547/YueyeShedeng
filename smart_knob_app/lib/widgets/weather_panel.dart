@@ -59,21 +59,17 @@ class WeatherPanel extends StatelessWidget {
             _ =>
               height == null
                   ? label('正在获取当前位置的海拔…', 'Waiting for a reliable altitude…')
-                  : label(
-                      '来自手机定位，与天气城市无关。请保持 App 在前台。',
-                      'From your phone, independent of the weather city. Keep the app open.',
-                    ),
+                  : switch (state.altitudeOnDial) {
+                      true => label('圆屏正在显示海拔。请保持 App 在前台。',
+                          'Altitude visible on the dial. Keep the app open.'),
+                      false => label('手机已定位，等待圆屏显示。请打开天气表盘并保持 App 在前台。',
+                          'Waiting for the dial. Open the weather face and keep the app in front.'),
+                      null => label('来自手机定位。切到相机或锁屏会暂停同步。',
+                          'From your phone. Switching apps or locking pauses sharing.'),
+                    },
           };
     final enabled = state.weatherReady && !state.weatherBusy;
-    final note = !state.isConnected
-        ? (zh ? '连接设备后可选择城市' : 'Connect your dial to choose a city.')
-        : !state.weatherCapable && state.isEp50
-        ? (zh ? '请更新方屏固件以使用天气' : 'Update the display firmware for weather.')
-        : !state.weatherCapable
-        ? (zh
-              ? '天气表盘需要 FLS32 RC11 或更新版本'
-              : 'Weather requires FLS32 RC11 or later.')
-        : !state.weatherReady
+    final note = !state.weatherReady
         ? (zh
               ? '城市天气需要在设备页完成联网和绑定'
               : 'City weather needs network setup and binding in Device.')
@@ -86,45 +82,47 @@ class WeatherPanel extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 48),
-                  foregroundColor: AppColors.cyan,
-                ),
-                onPressed: enabled ? () => _select(context) : null,
-                icon: const Icon(Icons.location_city_outlined),
-                label: Text(
-                  f == null
-                      ? (zh ? '选择城市' : 'Choose city')
-                      : (zh ? '更换城市' : 'Change city'),
+        if (state.weatherCapable) ...[
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 48),
+                    foregroundColor: AppColors.cyan,
+                  ),
+                  onPressed: enabled ? () => _select(context) : null,
+                  icon: const Icon(Icons.location_city_outlined),
+                  label: Text(
+                    f == null
+                        ? (zh ? '选择城市' : 'Choose city')
+                        : (zh ? '更换城市' : 'Change city'),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            if (state.weatherBusy)
-              const Padding(
-                padding: EdgeInsets.all(14),
-                child: SizedBox.square(
-                  dimension: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+              const SizedBox(width: 8),
+              if (state.weatherBusy)
+                const Padding(
+                  padding: EdgeInsets.all(14),
+                  child: SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              else
+                IconButton(
+                  onPressed: enabled ? () => state.refreshWeather() : null,
+                  tooltip: zh ? '刷新并同步' : 'Refresh and sync',
+                  icon: const Icon(Icons.refresh_rounded),
                 ),
-              )
-            else
-              IconButton(
-                onPressed: enabled ? () => state.refreshWeather() : null,
-                tooltip: zh ? '刷新并同步' : 'Refresh and sync',
-                icon: const Icon(Icons.refresh_rounded),
-              ),
-          ],
-        ),
-        if (note != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(note, style: const TextStyle(color: AppColors.textLo)),
+            ],
           ),
+          if (note != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(note, style: const TextStyle(color: AppColors.textLo)),
+            ),
+        ],
         if (state.canShareAltitude)
           Material(
             type: MaterialType.transparency,
@@ -141,16 +139,8 @@ class WeatherPanel extends StatelessWidget {
               value: state.altitudeEnabled,
               onChanged: state.setAltitude,
             ),
-          )
-        else if (state.canControl && state.weatherCapable)
-          Text(
-            label(
-              '更新屏幕固件后可同步当前海拔',
-              'Update display firmware for live altitude.',
-            ),
-            style: const TextStyle(color: AppColors.textLo, fontSize: 12),
           ),
-        if (f != null)
+        if (state.weatherCapable && f != null)
           Padding(
             padding: const EdgeInsets.only(top: 12),
             child: Row(

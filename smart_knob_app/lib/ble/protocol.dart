@@ -40,7 +40,7 @@ class Protocol {
   static const opWifiScan = 0x30; // [] 触发 ESP32-S3 扫描周围 2.4G Wi-Fi
   static const opWifiConnect = 0x32; // UTF-8 JSON: {"ssid":"...","pwd":"..."}
   static const opSetDial = 0x34; // [dialId 0..6]，渲染完成由 0x21 的 dial 确认
-  static const opOtaStart = 0x35; // UTF-8 URL (空表示使用后台默认最新)
+  static const opOtaStart = 0x35; // FLS32 target version. 1.2.2 sends an empty frame.
   static const opCalibrateImu =
       0x37; // [request id, uint32 big endian] 六轴姿态仪一键水平归零
   static const opPairFront = 0x38; // [] 触发车内 S3 与前舱 C3 BLE 配对
@@ -134,8 +134,8 @@ class Protocol {
   static Uint8List voiceServer(String url, String token) =>
       jsonFrame(opSetVoiceServer, {'url': url, 'token': token});
 
-  static Uint8List otaStart([String url = '']) =>
-      frame(opOtaStart, utf8.encode(url));
+  static Uint8List otaStart([String version = '']) =>
+      frame(opOtaStart, utf8.encode(version));
 
   static Uint8List calibrateImu(int request) => frame(opCalibrateImu, [
     request >> 24,

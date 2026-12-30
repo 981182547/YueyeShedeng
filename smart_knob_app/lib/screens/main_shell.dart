@@ -54,15 +54,20 @@ class _MainShellState extends State<MainShell> {
         final s = st.s;
         final tel = st.telemetry;
         final hasCamp = st.hasCampModule;
+        final round = st.showDials;
         final pages = <Widget>[
           LightsScreen(state: st),
           if (hasCamp) CampScreen(state: st),
           if (st.isEp50)
             Ep50Desktop(st,key: ValueKey(st.ep50.session))
-          else if(st.hasRoundDisplay)
+          else if (round)
             DialsScreen(state: st)
           else
-            Center(child:Text(st.zh?'暂不支持此屏幕型号':'Unsupported display')),
+            Center(child: Text(!st.isConnected
+                  ? (st.zh ? '连接设备后显示对应的屏幕设置' : 'Connect to see display settings.')
+                  : st.hasRoundDisplay
+                      ? (st.zh ? '正在识别屏幕…' : 'Identifying display…')
+                      : (st.zh ? '暂不支持此屏幕型号' : 'Unsupported display'))),
           AiVoiceScreen(state: st),
           DeviceScreen(state: st),
         ];
@@ -85,12 +90,14 @@ class _MainShellState extends State<MainShell> {
               label: s.tabCamp,
             ),
           NavigationDestination(
-            icon: Icon(st.hasRoundDisplay ? Icons.watch_outlined : Icons.monitor_outlined),
+            icon: Icon(round ? Icons.watch_outlined : Icons.monitor_outlined),
             selectedIcon: Icon(
-              st.hasRoundDisplay ? Icons.watch_rounded : Icons.monitor_rounded,
+              round ? Icons.watch_rounded : Icons.monitor_rounded,
               color: AppColors.accent,
             ),
-            label: st.hasRoundDisplay?s.tabDials:(st.zh?'桌面':'Desktop'),
+            label: round ? s.tabDials : st.isEp50
+                ? (st.zh ? '桌面' : 'Desktop')
+                : (st.zh ? '屏幕' : 'Display'),
           ),
           NavigationDestination(
             icon: const Icon(Icons.graphic_eq_outlined),
@@ -151,7 +158,7 @@ class _MainShellState extends State<MainShell> {
             ),
             actions: [
               // 旋钮电量（连接后展示）
-              if (st.isConnected &&
+              if (st.isConnected && tel.batteryBars != null &&
                   MediaQuery.sizeOf(context).width >= 320) ...[
                 _TopChip(
                   onTap: () => showDialPower(context, st),
@@ -202,26 +209,28 @@ class _MainShellState extends State<MainShell> {
                 ),
               ),
               const SizedBox(width: 5),
-              // 总开关
-              _TopChip(
-                onTap: !st.canControl || !st.synced
-                    ? null
-                    : () {
-                        HapticFeedback.mediumImpact();
-                        st.togglePower();
-                      },
-                bg: st.allDark
-                    ? AppColors.surface
-                    : AppColors.accent.withValues(alpha: 0.22),
-                border: st.allDark ? AppColors.border : AppColors.accent,
-                padding: const EdgeInsets.all(5.5),
-                child: Icon(
-                  Icons.power_settings_new_rounded,
-                  size: 21,
-                  color: st.allDark ? AppColors.textLo : AppColors.accent,
+              if (st.canControl && st.synced && !st.needsFrontPairing) ...[
+                // 总开关
+                _TopChip(
+                  onTap: !st.canControl || !st.synced
+                      ? null
+                      : () {
+                          HapticFeedback.mediumImpact();
+                          st.togglePower();
+                        },
+                  bg: st.allDark
+                      ? AppColors.surface
+                      : AppColors.accent.withValues(alpha: 0.22),
+                  border: st.allDark ? AppColors.border : AppColors.accent,
+                  padding: const EdgeInsets.all(5.5),
+                  child: Icon(
+                    Icons.power_settings_new_rounded,
+                    size: 21,
+                    color: st.allDark ? AppColors.textLo : AppColors.accent,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 5),
+                const SizedBox(width: 5),
+              ],
               // 中 / EN 切换
               _TopChip(
                 onTap: () {

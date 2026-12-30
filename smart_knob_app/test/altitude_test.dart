@@ -24,6 +24,7 @@ void main() {
   });
 
   test('BLE frame contains only format, TTL and signed metres', () {
+    expect(Protocol.altitude(523, 15), [165, 96, 0, 4, 1, 15, 2, 11]);
     expect(Protocol.altitude(-420, 13), [165, 96, 0, 4, 1, 13, 254, 92]);
     expect(Protocol.altitude(0, 15), [165, 96, 0, 4, 1, 15, 0, 0]);
     expect(Protocol.altitude(null, 0), [165, 96, 0, 4, 1, 0, 0, 0]);

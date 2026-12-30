@@ -11,7 +11,7 @@ class DialBattery extends StatelessWidget {
   const DialBattery(this.data, {super.key, this.width = 24, this.zh = true});
   @override
   Widget build(BuildContext context) => Semantics(
-    label: [zh ? '旋钮电量' : 'Dial battery', data.batteryLevel(zh)].join(' '),
+    label: [zh ? '设备电量' : 'Device battery', data.batteryLevel(zh)].join(' '),
     child: CustomPaint(
       size: Size(width, width * 22 / 48),
       painter: _BatteryPaint(data.batteryBars),

@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../state/app_state.dart';
 import '../../theme.dart';
+import '../../widgets/display_settings.dart';
 import '../../widgets/weather_panel.dart';
 import 'controller.dart';
 import 'photos/photo.dart';
@@ -366,19 +367,22 @@ class _DesktopState extends State<Ep50Desktop> with WidgetsBindingObserver {
                               ),
                             ),
                           ),
-                          Expanded(
-                            child: Center(
-                              child: Text(
-                                heading == null
-                                    ? msg('罗盘', 'Compass')
-                                    : '$heading°',
-                                style: const TextStyle(
-                                  fontSize: 20,
-                                  color: AppColors.online,
+                      if (c.mag != 0)
+                            Expanded(
+                              child: Center(
+                                child: Text(
+                                  heading == null
+                                      ? msg('罗盘', 'Compass')
+                                      : '$heading°',
+                                  style: const TextStyle(
+                                    fontSize: 20,
+                                    color: AppColors.online,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ),
+                            )
+                      else
+                        const Spacer(),
                         ],
                       ),
                     ),
@@ -505,63 +509,74 @@ class _DesktopState extends State<Ep50Desktop> with WidgetsBindingObserver {
             ],
           ),
         ),
-        section(
-          msg('罗盘与车头方向', 'Compass'),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Transform.rotate(
-                    angle: (heading ?? 0) * math.pi / 180,
-                    child: Icon(
-                      heading == null
-                          ? Icons.explore_off_outlined
-                          : Icons.navigation_rounded,
-                      size: 36,
-                      color: AppColors.cyan,
+        if (c.mag != 0)
+          section(
+            msg('罗盘与车头方向', 'Compass'),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Transform.rotate(
+                      angle: (heading ?? 0) * math.pi / 180,
+                      child: Icon(
+                        heading == null
+                            ? Icons.explore_off_outlined
+                            : Icons.navigation_rounded,
+                        size: 36,
+                        color: AppColors.cyan,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      '${heading != null ? "$cardinal $heading°  " : ""}${magnetic[c.mag == 4 && heading == null ? 3 : c.mag]}',
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        '${heading != null ? "$cardinal $heading°  " : ""}${magnetic[c.mag == 4 && heading == null ? 3 : c.mag]}',
+                      ),
                     ),
-                  ),
-                ],
-              ),
-              if (c.mag == 2)
-                LinearProgressIndicator(value: c.calibration / 100),
-              const SizedBox(height: 10),
-              Text(
-                msg(
-                  '停车后操作。远离磁铁，依次让设备各面朝上。安装后对照已知方向校正车头。',
-                  'Park first. Rotate away from magnets, then set a known vehicle heading.',
+                  ],
                 ),
-                style: const TextStyle(color: AppColors.textLo),
-              ),
-              Wrap(
-                children: [
-                  TextButton(
-                    onPressed: !enabled || c.mag == 0
-                        ? null
-                        : () => run(() => c.calibrate(c.mag == 2 ? 0 : 1)),
-                    child: Text(
-                      c.mag == 2
-                          ? msg('取消校准', 'Cancel')
-                          : msg('地磁校准', 'Calibrate'),
+                if (c.mag == 2)
+                  LinearProgressIndicator(value: c.calibration / 100),
+                const SizedBox(height: 10),
+                Text(
+                  msg(
+                    '停车后操作。远离磁铁，依次让设备各面朝上。安装后对照已知方向校正车头。',
+                    'Park first. Rotate away from magnets, then set a known vehicle heading.',
+                  ),
+                  style: const TextStyle(color: AppColors.textLo),
+                ),
+                Wrap(
+                  children: [
+                    TextButton(
+                      onPressed: !enabled || c.mag == 0
+                          ? null
+                          : () => run(() => c.calibrate(c.mag == 2 ? 0 : 1)),
+                      child: Text(
+                        c.mag == 2
+                            ? msg('取消校准', 'Cancel')
+                            : msg('地磁校准', 'Calibrate'),
+                      ),
                     ),
-                  ),
-                  TextButton(
-                    onPressed: !enabled || heading == null ? null : reference,
-                    child: Text(msg('车头方向', 'Heading offset')),
-                  ),
-                ],
-              ),
-            ],
+                    TextButton(
+                      onPressed: !enabled || heading == null ? null : reference,
+                      child: Text(msg('车头方向', 'Heading offset')),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
-        ),
-        section(msg('天气与海拔', 'Weather & altitude'), WeatherPanel(st)),
+        if (st.weatherCapable || st.canShareAltitude)
+          section(
+            st.weatherCapable && st.canShareAltitude
+                ? msg('天气与海拔', 'Weather & altitude')
+                : st.weatherCapable ? msg('天气', 'Weather') : msg('海拔', 'Altitude'),
+            WeatherPanel(st),
+          ),
+        if (st.instrument.supported) ...[
+          const SizedBox(height: 16),
+          DisplaySettings(state: st),
+        ],
       ],
     );
   }

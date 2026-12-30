@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../features/ep50/controller.dart';
+import '../features/ota/fls32_release.dart';
 import '../features/altitude/live_altitude.dart';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -66,7 +67,6 @@ class AppState extends ChangeNotifier {
     lang = language == 'zh' ? AppLang.zh : AppLang.en;
     autoSpeak = prefs.getBool('auto_speak') ?? true;
     savedHotspots = prefs.getStringList('saved_hotspots') ?? [];
-    campModuleManual = prefs.getBool('camp_module_enabled') ?? false;
   }
 
   void _toast(String msg) {
@@ -76,7 +76,7 @@ class AppState extends ChangeNotifier {
 
   // ---- 语言 ----
   AppLang lang = AppLang.zh;
-  S get s => S(lang);
+  S get s => S(lang, ep50: isEp50);
   bool get zh => lang == AppLang.zh;
 
   void toggleLang() {
@@ -86,7 +86,6 @@ class AppState extends ChangeNotifier {
   }
 
   // ---- 硬件套装兼容 ----
-  bool campModuleManual = false; // 用户手动开启的露营模块（默认 false，纯射灯客户零干扰）
   bool campModuleDetected = false; // 硬件上报 rlk/caps 自动探测到的露营模块
   final AudioPlayer _audioPlayer = AudioPlayer();
   StreamSubscription<void>? _audioCompleted;
@@ -210,8 +209,22 @@ class AppState extends ChangeNotifier {
   bool get isEp50 => ep50.active;
   bool _unknownDisplay = false;
   bool get hasRoundDisplay => !isEp50 && !_unknownDisplay;
+  bool get isFls32 => hasRoundDisplay && telemetry.knobFw.startsWith('fls32-');
+  bool get showDials => isConnected && hasRoundDisplay &&
+      (isFls32 || testBoard || telemetry.activeDialId >= 0);
+  bool get needsFrontPairing =>
+      (isFls32 || isEp50) && !testBoard && !telemetry.frontBoardLinked;
+
+  // A previous device's preferences must never enable another device's motors.
   bool get hasCampModule =>
-      hasRoundDisplay && !testBoard && (campModuleDetected || campModuleManual);
+      isConnected && hasRoundDisplay && !isFls32 && !testBoard && campModuleDetected;
+
+  bool _requireLights() {
+    if (!_requireControl()) return false;
+    if (!needsFrontPairing) return true;
+    _toast(zh ? '请先连接前舱灯板' : 'Connect the front board first.');
+    return false;
+  }
   bool get vehicleOptions =>
       isConnected && !testBoard && telemetry.frontBoardLinked;
   int defaultLightMode = GroupAct.white;
@@ -239,6 +252,13 @@ class AppState extends ChangeNotifier {
 
   void _cancelSession() {
     _session++;
+    _otaDevice = null;
+    altitudeOnDial = null;
+    if (_disposed || ota.phase != OtaPhase.restarting) {
+      _otaWatch?.cancel();
+      _rebootDevice = null;
+      ota = const OtaState();
+    }
     ep50.reset();
     _altDevice = null;
     altitude.reset();
@@ -290,6 +310,7 @@ class AppState extends ChangeNotifier {
     aiQuota = const AiQuota();
     instrument.reset();
     _browsing = false;
+    instrumentPanel = false;
     testBoard = false;
     _accessGranted = true;
     _requiresNewPhone = false;
@@ -313,24 +334,6 @@ class AppState extends ChangeNotifier {
   bool get isClassicLightOnly =>
       deviceVersion == Protocol.fwVersionMin && !hasCampModule;
 
-  void setCampModuleEnabled(bool on) {
-    campModuleManual = on;
-    if (!on && !telemetry.hasCampCapability) {
-      campModuleDetected = false;
-    }
-    prefs.setBool('camp_module_enabled', on);
-    if (canControl && boundDeviceId != 'UNBOUND') {
-      api
-          .updateModules(boundDeviceId, hasCampModule: hasCampModule)
-          .catchError((_) {});
-    }
-    notifyListeners();
-    _toast(
-      on
-          ? (zh ? '已开启露营控制模块（车顶/侧边帐/车尾收缩）' : 'Camping gear module enabled')
-          : (zh ? '已切换为纯射灯极简界面' : 'Switched to lights-only clean UI'),
-    );
-  }
 
   // ---- 连接 & 绑定 ----
   ConnState conn = ConnState.disconnected;
@@ -367,6 +370,7 @@ class AppState extends ChangeNotifier {
   }
 
   void setConn(ConnState c) {
+    if (c == ConnState.connected && !isConnected) selectedDialId = 0;
     conn = c;
     if (c != ConnState.connected) {
       if (instrument.busy) _toast(s.levelMessage('disconnected'));
@@ -385,7 +389,6 @@ class AppState extends ChangeNotifier {
       _motorJogTimer = null;
       camp = const CampState();
       _parkingKnown = false;
-      ota = const OtaState();
       synced = false;
       reportCount = 0;
       deviceVersion = null;
@@ -412,7 +415,7 @@ class AppState extends ChangeNotifier {
       : camp.parked
       ? s.campParked
       : s.campDrivingLocked;
-  bool get canJog => canControl && !testBoard && _parkingKnown && camp.parked;
+  bool get canJog => canControl && hasCampModule && _parkingKnown && camp.parked;
   int strobeSpeed = 1;
   int selectedDialId = 0;
   late final _dialTransfer = DialTransfer(
@@ -624,7 +627,7 @@ class AppState extends ChangeNotifier {
       )) {
         if (_current(session)) {
           _localNonce = '';
-          _toast(zh ? '圆屏未确认绑定，将自动重试' : 'Binding not confirmed. Retrying.');
+          _toast(zh ? '设备未确认绑定，将自动重试' : 'Binding not confirmed. Retrying.');
         }
         return;
       }
@@ -875,6 +878,8 @@ class AppState extends ChangeNotifier {
           }
           if (raw['local_authorized'] != true) {
             _altDevice = null;
+            altitudeOnDial = null;
+            _otaDevice = null;
             _syncAltitude();
           }
           if (_accessGranted) {
@@ -892,15 +897,30 @@ class AppState extends ChangeNotifier {
           }
         }
         final did = raw is Map ? raw['did'] : null;
+        // Do not fall back to rotary controls for an incomplete EP50 identity.
+        if (raw is Map && (raw.containsKey('profile_v') || raw.containsKey('model') ||
+            raw['kfw'].toString().startsWith('ep50')) &&
+            (did is! String || !RegExp(r'^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$').hasMatch(did))) {
+          ep50.reset();
+          _unknownDisplay = true;
+          _altDevice = _otaDevice = null;
+          altitudeOnDial = null;
+        }
         if (did is String &&
             RegExp(r'^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$').hasMatch(did)) {
           final packet = raw as Map;
-          if(packet.containsKey('kfw') || packet.containsKey('profile_v')){
+          if (packet.containsKey('kfw') || packet.containsKey('profile_v') || packet.containsKey('model')) {
             ep50.telemetry(packet);
-            _unknownDisplay = !isEp50 && (packet.containsKey('profile_v') ||
-                packet.containsKey('model') || packet['kfw'].toString().startsWith('ep50'));
+            final fls = packet['kfw'].toString().startsWith('fls32-') &&
+                (packet['model'] == null || packet['model'] == 'fls32');
+            _unknownDisplay = !isEp50 && ((!fls && packet.containsKey('model')) ||
+                packet.containsKey('profile_v') || packet['kfw'].toString().startsWith('ep50'));
             final compatible = isEp50 ||
                 (hasRoundDisplay && packet['kfw'].toString().startsWith('fls32-'));
+            final owned = packet['auth_version'] == 1 && packet['local_authorized'] == true;
+            altitudeOnDial = owned && hasRoundDisplay && packet['alt_live'] is bool
+                ? packet['alt_live'] as bool : null;
+            _observeUpdate(did, packet, owned);
             _altDevice = compatible && packet['alt_v'] == 1 &&
                     packet['auth_version'] == 1 && packet['local_authorized'] == true
                 ? did
@@ -982,8 +1002,8 @@ class AppState extends ChangeNotifier {
         );
         _syncAltitude();
         if (isEp50 || selectedDialId == weatherDialId || telemetry.activeDialId == weatherDialId) _requestWeatherIfNeeded();
-        if (telemetry.hasCampCapability) {
-          campModuleDetected = true;
+        if (t.caps != null || t.rearLinked != null) {
+          campModuleDetected = telemetry.hasCampCapability;
         }
         if (t.rearLinked == false || testBoard) {
           _parkingKnown = false;
@@ -1000,6 +1020,7 @@ class AppState extends ChangeNotifier {
         notifyListeners();
 
       case Protocol.opMotorStatus:
+        if (!hasRoundDisplay || isFls32 || testBoard) return;
         final ms = MotorStatusPacket.parse(payload);
         if (ms == null) return;
         campModuleDetected = true;
@@ -1059,19 +1080,7 @@ class AppState extends ChangeNotifier {
         } catch (_) {}
 
       case Protocol.opOtaProgress:
-        if (payload.length >= 2) {
-          final ph = payload[0];
-          final pct = payload[1].clamp(0, 100);
-          final phase = switch (ph) {
-            1 => OtaPhase.downloading,
-            2 => OtaPhase.flashing,
-            3 => OtaPhase.done,
-            4 => OtaPhase.error,
-            _ => OtaPhase.idle,
-          };
-          ota = ota.copyWith(phase: phase, progress: pct);
-          notifyListeners();
-        }
+        _updateProgress(payload);
     }
   }
 
@@ -1176,7 +1185,7 @@ class AppState extends ChangeNotifier {
   }
 
   void applyGroups(int groups, int act) {
-    if (!_requireControl()) return;
+    if (!_requireLights()) return;
     if (act >= 1 && act <= 4) defaultLightMode = act;
     party = false;
     for (var g = 0; g < kGroupCount; g++) {
@@ -1216,7 +1225,7 @@ class AppState extends ChangeNotifier {
         _brightnessPending = null;
         _brightnessLock?.cancel();
         _toast(
-          zh ? '控灯发送失败，正在读取圆屏状态' : 'Write failed. Refreshing from device.',
+          zh ? '控灯发送失败，正在读取设备状态' : 'Write failed. Refreshing from device.',
         );
         ble?.send(Protocol.query());
         notifyListeners();
@@ -1225,7 +1234,7 @@ class AppState extends ChangeNotifier {
   }
 
   void toggleParty() {
-    if (!_requireControl()) return;
+    if (!_requireLights()) return;
     party = !party;
     notifyListeners();
     _writeLight(Protocol.party(party));
@@ -1243,7 +1252,7 @@ class AppState extends ChangeNotifier {
   }
 
   void toggleCh(int ch) {
-    if (!_requireControl()) return;
+    if (!_requireLights()) return;
     final on = !isChOn(ch);
     _setMask(on ? (chMask | (1 << ch)) : (chMask & ~(1 << ch)));
     flashMask &= ~(1 << (ch ~/ 4));
@@ -1253,7 +1262,7 @@ class AppState extends ChangeNotifier {
   }
 
   void setChMask(int mask) {
-    if (!_requireControl()) return;
+    if (!_requireLights()) return;
     _setMask(mask);
     flashMask = dimMask = 0;
     notifyListeners();
@@ -1287,7 +1296,7 @@ class AppState extends ChangeNotifier {
   Timer? _brightnessLock;
   DateTime _lastBrightSend = DateTime.fromMillisecondsSinceEpoch(0);
   void setBrightness(int duty, {bool commit = false}) {
-    if (!_requireControl()) return;
+    if (!_requireLights()) return;
     final v = duty.clamp(0, 100);
     if (isConnected) {
       _brightnessPending = v;
@@ -1411,7 +1420,7 @@ class AppState extends ChangeNotifier {
         forecast = null;
       }
       weatherError = saved
-        ? (zh ? '城市已保存，圆屏同步失败，请刷新' : 'Saved. Refresh to sync the dial.')
+        ? (zh ? '城市已保存，设备同步失败，请刷新' : 'Saved. Refresh to sync the dial.')
         : RegExp(r'HTTP (403|404)').hasMatch(error.toString())
         ? (zh ? '请先更新服务器或重新连接设备' : 'Update the server or reconnect.')
         : (zh ? '天气更新失败，请稍后重试' : 'Weather update failed. Try again.');
@@ -1426,7 +1435,7 @@ class AppState extends ChangeNotifier {
 
   // ---- 表盘切换 ----
   void previewDial(int id) {
-    if (!kDialThemes.any((d) => d.id == id)) return;
+    if (!hasRoundDisplay || !kDialThemes.any((d) => d.id == id)) return;
     _browsing = id != telemetry.activeDialId;
     selectedDialId = id;
     _syncAltitude();
@@ -1438,7 +1447,7 @@ class AppState extends ChangeNotifier {
     if (!hasRoundDisplay) return;
     if (_disposed || !kDialThemes.any((d) => d.id == id)) return;
     if (pendingDialId != null) return;
-    if (id == weatherDialId && !canApplyWeather) return;
+    if (id == weatherDialId && (!weatherCapable || !canApplyWeather)) return;
     if (_voiceActive) {
       _toast(zh ? '请在语音结束后切换表盘' : 'Wait for voice to finish.');
       return;
@@ -1499,8 +1508,8 @@ class AppState extends ChangeNotifier {
     }
     _toast(
       ok
-          ? (zh ? '圆屏已忘记此网络' : 'Network forgotten on device.')
-          : (zh ? '未收到忘记网络确认，请检查圆屏' : 'Device did not confirm. Check Wi-Fi.'),
+          ? (zh ? '设备已忘记此网络' : 'Network forgotten on device.')
+          : (zh ? '未收到忘记网络确认，请检查设备' : 'Device did not confirm. Check Wi-Fi.'),
     );
     ble?.send(Protocol.query());
     notifyListeners();
@@ -1557,21 +1566,28 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    _toast(zh ? '已下发 Wi-Fi 凭证到旋钮…' : 'Wi-Fi credentials sent…');
+    _toast(zh ? '已下发 Wi-Fi 凭证到设备…' : 'Wi-Fi credentials sent…');
   }
 
   // ---- 前舱 BLE 配对 ----
   Future<void> pairFrontBoard() async {
-    if (!_requireControl() || testBoard) return;
-    await ble?.send(Protocol.pairFrontBoard());
-    _toast(zh ? '已通知旋钮进入前舱配对模式' : 'Front pairing command sent');
+    if ((!needsFrontPairing && !hasCampModule) || !_requireControl() || ble == null) return;
+    final session = _session;
+    try {
+      await ble!.send(Protocol.pairFrontBoard(), reportErrors: true);
+      if (_current(session)) {
+        _toast(zh ? '正在搜索前舱灯板，请保持灯板处于配对状态' : 'Searching for the front board. Keep it in pairing mode.');
+      }
+    } catch (_) {
+      if (_current(session)) _toast(zh ? '配对指令发送失败，请重试' : 'Pair request failed. Try again.');
+    }
   }
 
   // ---- 车尾露营电机盒配对 & 安全点动控制 ----
   Future<void> pairRearBoard() async {
-    if (!_requireControl() || testBoard) return;
+    if (!hasCampModule || !_requireControl()) return;
     await ble?.send(Protocol.pairRearBoard());
-    _toast(zh ? '已通知旋钮搜索车尾电机盒' : 'Rear box pairing command sent');
+    _toast(zh ? '已通知设备搜索车尾电机盒' : 'Rear box pairing command sent');
   }
 
   /// 按住点动启动：立即发送 0x40，并每 350ms 续发心跳，超过 35s 自动安全保护断电。
@@ -1627,6 +1643,8 @@ class AppState extends ChangeNotifier {
   }
 
   void emergencyStopMotors() {
+    if (!hasCampModule) return;
+    final session = _session;
     _motorJogTimer?.cancel();
     _motorJogTimer = null;
     camp = camp.copyWith(
@@ -1638,50 +1656,161 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     ble?.send(Protocol.motorStopAll());
     Future<void>.delayed(const Duration(milliseconds: 60), () {
-      ble?.send(Protocol.motorStopAll());
+      if (_current(session) && hasCampModule) ble?.send(Protocol.motorStopAll());
     });
     _toast(zh ? '已触发紧急全停！所有电机立即断电' : 'EMERGENCY STOP sent to all motors');
   }
 
   // ---- 固件 OTA ----
-  Future<void> checkOtaUpdate() async {
-    if (!hasRoundDisplay) return;
-    if (!_requireControl() || testBoard || telemetry.knobFw.isEmpty) return;
-    final session = _session;
-    ota = ota.copyWith(phase: OtaPhase.checking, progress: 0);
-    notifyListeners();
-    try {
-      final res = await api.checkOta(telemetry.knobFw);
-      if (!_current(session)) return;
-      final latest = (res['version'] as String?) ?? telemetry.knobFw;
-      ota = ota.copyWith(
-        latestVersion: latest,
-        changelogZh: (res['notes_zh'] as String?) ?? '',
-        changelogEn: (res['notes_en'] as String?) ?? '',
-        phase: latest == telemetry.knobFw
-            ? OtaPhase.upToDate
-            : OtaPhase.available,
-      );
-    } catch (e) {
-      if (!_current(session)) return;
-      ota = ota.copyWith(phase: OtaPhase.error, message: '$e');
-      _toast(zh ? '检查更新失败，请确认后台地址' : 'Update check failed');
+  bool? altitudeOnDial;
+  Timer? _otaWatch;
+  String? _otaDevice, _rebootDevice;
+  bool get otaSupported => _otaDevice != null && hasRoundDisplay &&
+      canControl && synced && !testBoard && Fls32Release.supported(telemetry.knobFw);
+  bool get otaBusy => switch (ota.phase) {
+    OtaPhase.checking || OtaPhase.preparing || OtaPhase.downloading ||
+    OtaPhase.flashing || OtaPhase.restarting => true,
+    _ => false,
+  };
+
+  String get otaHint {
+    if (ota.phase == OtaPhase.restarting) {
+      return zh ? '圆屏正在重启，请保持供电。重连后将核对版本。' : 'Restarting. Keep power on and reconnect to verify.';
     }
-    notifyListeners();
+    if (!Fls32Release.supported(telemetry.knobFw)) {
+      return zh ? '此版本需先用 USB 安装一次支持在线升级的圆屏固件。' : 'Install the OTA-ready dial firmware once over USB.';
+    }
+    if (!otaSupported) return zh ? '等待圆屏完成启动自检' : 'Waiting for the dial startup check';
+    if (ota.phase == OtaPhase.preparing) return zh ? '等待圆屏确认升级…' : 'Waiting for the dial…';
+    if (ota.phase != OtaPhase.available) return '';
+    if (wifiStatus.state != WifiConnState.connected) {
+      return zh ? '请先在上方将圆屏连上可联网的 Wi-Fi。' : 'Connect the dial to Wi-Fi with internet access.';
+    }
+    if (voiceActive || chMask != 0 || flashMask != 0 || party) {
+      return zh ? '请先结束语音对话并关闭灯光。' : 'End voice chat and turn off the lights first.';
+    }
+    return '';
   }
 
-  void startOtaUpgrade() {
-    if (!hasRoundDisplay) return;
-    if (!_requireControl() || testBoard || ota.phase != OtaPhase.available) {
+  void _observeUpdate(String did, Map packet, bool owned) {
+    final fw = packet['kfw'];
+    final ready = hasRoundDisplay && owned && packet['ota_v'] == 1 &&
+        fw is String && Fls32Release.supported(fw);
+    if ((_otaDevice != null && _otaDevice != did) ||
+        (_rebootDevice != null && _rebootDevice != did)) {
+      _otaWatch?.cancel();
+      _rebootDevice = null;
+      ota = const OtaState();
+    }
+    _otaDevice = ready ? did : null;
+    if (ready && did == _rebootDevice && ota.phase == OtaPhase.restarting &&
+        _rebootSession != _session) {
+      _otaWatch?.cancel();
+      _rebootDevice = null;
+      ota = fw == ota.latestVersion
+          ? ota.copyWith(phase: OtaPhase.done, progress: 100)
+          : OtaState(phase: OtaPhase.error, message: zh
+              ? '当前版本 $fw，升级未生效。' : 'The dial is running $fw. Update not applied.');
+    }
+  }
+
+  int _rebootSession = -1;
+
+  void _watchUpdate(int seconds) {
+    _otaWatch?.cancel();
+    _otaWatch = Timer(Duration(seconds: seconds), () {
+      if (_disposed) return;
+      _rebootDevice = null;
+      ota = OtaState(phase: OtaPhase.error, message: zh
+          ? '尚未收到圆屏确认。请保持供电，重连后核对版本。'
+          : 'No confirmation. Keep power on and reconnect to check the version.');
+      notifyListeners();
+    });
+  }
+
+  void _updateProgress(List<int> data) {
+    if (!otaSupported || data.length < 2 || data[1] > 100 ||
+        !{OtaPhase.preparing, OtaPhase.downloading, OtaPhase.flashing}.contains(ota.phase)) {
       return;
     }
-    ota = ota.copyWith(phase: OtaPhase.downloading, progress: 0);
+    final phase = switch (data.first) {
+      1 => OtaPhase.downloading,
+      2 => OtaPhase.flashing,
+      3 => OtaPhase.restarting,
+      4 => OtaPhase.error,
+      5 => OtaPhase.preparing,
+      _ => null,
+    };
+    if (phase == null) return;
+    if (phase == OtaPhase.error) {
+      _otaWatch?.cancel();
+      final reason = switch (data.length >= 3 ? data[2] : 0) {
+        1 => zh ? '圆屏未连接 Wi-Fi' : 'Dial Wi-Fi disconnected',
+        2 => zh ? '请先关闭灯光，结束语音或配网。' : 'Stop lighting, voice or Wi-Fi setup first.',
+        3 => zh ? '请确认圆屏已激活并完成启动自检。' : 'Check activation and startup.',
+        4 => zh ? '网络中断或服务不可用，请检查设备网络。' : 'Check the dial internet connection.',
+        5 => zh ? '更新包不匹配或校验失败，请重新检查更新。' : 'Package changed or verification failed.',
+        6 => zh ? '写入失败，请检查设备。' : 'Could not write the update.',
+        7 => zh ? '连接或授权失效，请重新连接。' : 'Reconnect and authorize the device.',
+        8 => zh ? '更新已撤回或已是最新版本。' : 'Release unavailable or already installed.',
+        _ => zh ? '升级未完成，请重新检查。' : 'Update incomplete. Check again.',
+      };
+      ota = OtaState(phase: phase, message: reason);
+    } else {
+      if (phase.index < ota.phase.index || data[1] < ota.progress) return;
+      if (phase == OtaPhase.restarting) {
+        _rebootDevice = _otaDevice;
+        _rebootSession = _session;
+      }
+      _watchUpdate(phase == OtaPhase.restarting ? 90 : 40);
+      ota = ota.copyWith(phase: phase, progress: data[1]);
+    }
     notifyListeners();
-    ble?.send(Protocol.otaStart());
-    _toast(zh ? '已下发 OTA 指令，旋钮将通过 Wi-Fi 拉取固件' : 'OTA triggered via knob Wi-Fi');
   }
 
-  // ---- AI 语音配置 & 额度 ----
+  Future<void> checkOtaUpdate() async {
+    if (!otaSupported || otaBusy) return;
+    final session = _session, current = telemetry.knobFw, did = _otaDevice;
+    ota = const OtaState(phase: OtaPhase.checking);
+    notifyListeners();
+    try {
+      final res = await api.checkOta(current).timeout(const Duration(seconds: 15));
+      if (!_current(session) || ota.phase != OtaPhase.checking) return;
+      if (!otaSupported || did != _otaDevice || telemetry.knobFw != current) {
+        throw StateError('Dial changed');
+      }
+      final latest = Fls32Release.target(res, current);
+      ota = OtaState(
+        latestVersion: latest ?? current,
+        changelogZh: (res['notes_zh'] as String?) ?? '',
+        changelogEn: (res['notes_en'] as String?) ?? '',
+        phase: latest == null ? OtaPhase.upToDate : OtaPhase.available,
+      );
+    } catch (_) {
+      if (!_current(session) || ota.phase != OtaPhase.checking) return;
+      ota = OtaState(phase: OtaPhase.error, message: zh
+          ? '无法确认兼容的更新，请检查网络和服务器版本。' : 'Check network and OTA server compatibility.');
+    }
+    notifyListeners();
+  }
+
+  Future<void> startOtaUpgrade() async {
+    if (!otaSupported || ota.phase != OtaPhase.available || otaHint.isNotEmpty) return;
+    final session = _session;
+    ota = ota.copyWith(phase: OtaPhase.preparing, progress: 0);
+    _watchUpdate(15);
+    notifyListeners();
+    try {
+      await ble!.send(Protocol.otaStart(ota.latestVersion), reportErrors: true);
+    } catch (_) {
+      if (!_current(session) || ota.phase != OtaPhase.preparing) return;
+      _otaWatch?.cancel();
+      ota = OtaState(phase: OtaPhase.error,
+          message: zh ? '发送失败，请检查蓝牙连接。' : 'Check the Bluetooth connection.');
+      notifyListeners();
+    }
+  }
+
   void _applyAccount(AiQuota account) {
     _quotaAttempted = _hasQuota = true;
     if (_configPending || aiConfigDiverged) {
@@ -1835,9 +1964,9 @@ class AppState extends ChangeNotifier {
           _toast(
             applied
                 ? (zh
-                      ? '圆屏已保存，云端同步失败，请重试'
+                      ? '设备已保存，云端同步失败，请重试'
                       : 'Saved on device. Retry cloud sync.')
-                : (zh ? '圆屏未确认保存，请重试' : 'Device did not confirm. Try again.'),
+                : (zh ? '设备未确认保存，请重试' : 'Device did not confirm. Try again.'),
           );
           if (!applied) unawaited(refreshQuota(silent: true));
         }
@@ -1932,7 +2061,7 @@ class AppState extends ChangeNotifier {
         !aiEnabled
             ? (zh ? '请先开启 AI 语音' : 'Enable AI voice first.')
             : _voiceActive
-            ? (zh ? '请等待圆屏语音结束' : 'Wait for device voice to finish.')
+            ? (zh ? '请等待设备语音结束' : 'Wait for device voice to finish.')
             : (zh ? '请先完成语音设置同步' : 'Sync voice settings first.'),
       );
       return;
@@ -1958,7 +2087,7 @@ class AppState extends ChangeNotifier {
           if (isEp50) 'display_model': 'ep50',
           if (isEp50 && ep50.freshHeading != null) 'heading': ep50.freshHeading,
           if (isEp50) 'front_linked': telemetry.frontBoardLinked,
-          'test_board': testBoard || (isEp50 && !telemetry.frontBoardLinked),
+          'test_board': testBoard || needsFrontPairing,
           if (synced) ...{
             'ch_mask': chMask,
             'mode': defaultLightMode,
@@ -1993,6 +2122,11 @@ class AppState extends ChangeNotifier {
         final lights = actions
             .where((a) => a is Map && a['type'] != 'open_camp_tab')
             .toList();
+        if (lights.isNotEmpty && needsFrontPairing) {
+          voiceErrorText = zh ? '请先连接前舱灯板' : 'Connect the front board first.';
+          _toast(voiceErrorText);
+          return;
+        }
         if (lights.isNotEmpty && _syncV2) {
           final ok =
               lightsAtStart == _lightRevision &&
@@ -2006,7 +2140,7 @@ class AppState extends ChangeNotifier {
           }
           if (!ok) {
             voiceErrorText = zh
-                ? '未确认执行，已重新查询圆屏状态'
+                ? '未确认执行，已重新查询设备状态'
                 : 'Unconfirmed. Refreshing device state.';
             _toast(voiceErrorText);
             ble?.send(Protocol.query());

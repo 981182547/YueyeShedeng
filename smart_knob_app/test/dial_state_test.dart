@@ -138,6 +138,67 @@ void main() {
   int requestId() =>
       ByteData.sublistView(Uint8List.fromList(ble.writes.last)).getUint32(4);
 
+  test('FLS32 OTA requires Wi-Fi, acknowledgment and confirmed reboot on the same dial', () async {
+    const rc16 = 'fls32-1.0.0-rc16', rc17 = 'fls32-1.0.0-rc17';
+    const packet = {
+      'did': '12:34:56:78:9a:bc', 'auth_version': 1, 'sync': 2,
+      'local_authorized': true, 'kfw': rc16, 'ota_v': 1, 'alt_live': true,
+    };
+    state.onDeviceMessage(Protocol.opStatus, [0,0,0,100,Protocol.fwVersionMin,0,0,0,0]);
+    telemetry({...packet, 'kfw':'fls32-1.0.0-rc15'});
+    expect(state.otaSupported, isFalse);
+    telemetry(packet);
+    expect(state.otaSupported, isTrue);
+    expect(state.altitudeOnDial, isTrue);
+    state.ota = const OtaState(phase:OtaPhase.available, latestVersion:rc17);
+    await state.startOtaUpgrade();
+    expect(state.ota.phase, OtaPhase.available);
+    state.wifiStatus = const WifiStatus(state:WifiConnState.connected);
+    await state.startOtaUpgrade();
+    expect(ble.writes.where((w) => w[1] == 0x35).single, Protocol.otaStart(rc17));
+    expect(state.ota.phase, OtaPhase.preparing);
+    state.onDeviceMessage(0x36,[1,15,0]);
+    expect(state.ota.progress,15);
+    state.onDeviceMessage(0x36,[1,2,0]);
+    expect(state.ota.progress,15);
+    state.onDeviceMessage(0x36,[2,100,0]);
+    state.onDeviceMessage(0x36,[3,100,0]);
+    telemetry(packet);
+    expect(state.ota.phase, OtaPhase.restarting);
+    state.setConn(ConnState.disconnected);
+    state.setConn(ConnState.connected);
+    telemetry({...packet, 'kfw':rc17, 'ota_v':0});
+    expect(state.ota.phase, OtaPhase.restarting);
+    telemetry({...packet, 'kfw':rc17});
+    expect(state.ota.phase, OtaPhase.done);
+    state.setConn(ConnState.disconnected);
+    expect(state.ota.phase,OtaPhase.idle);
+    expect(state.altitudeOnDial,isNull);
+  });
+
+  test('FLS32 OTA exits on refusal and never reports a different dial as upgraded', () async {
+    const packet = {
+      'did': '12:34:56:78:9a:bc', 'auth_version': 1, 'sync': 2, 'local_authorized': true,
+      'kfw':'fls32-1.0.0-rc16', 'ota_v':1,
+    };
+    state.onDeviceMessage(Protocol.opStatus, [0,0,0,100,Protocol.fwVersionMin,0,0,0,0]);
+    telemetry(packet);
+    state.wifiStatus = const WifiStatus(state:WifiConnState.connected);
+    const found = OtaState(phase: OtaPhase.available, latestVersion:'fls32-1.0.0-rc17');
+    state.ota = found;
+    await state.startOtaUpgrade();
+    state.onDeviceMessage(0x36,[4,0,1]);
+    expect(state.ota.phase,OtaPhase.error);
+    expect(state.ota.message,contains('Wi-Fi'));
+    state.ota = found;
+    await state.startOtaUpgrade();
+    state.onDeviceMessage(0x36,[3,100,0]);
+    state.setConn(ConnState.disconnected);
+    state.setConn(ConnState.connected);
+    telemetry({...packet, 'did':'12:34:56:78:9a:bd','kfw':found.latestVersion});
+    expect(state.ota.phase,OtaPhase.idle);
+  });
+
   test('EP50 reports its own UI, suppresses rotary commands and clears on disconnect', () async {
     telemetry({'auth_version':1,'model':'ep50','profile_v':1,'wall_v':1,
       'did':'12:34:56:78:9a:bc','sync':2,'kfw':'ep50-0.1.0','wall':2,'local_authorized':false});
@@ -152,12 +213,120 @@ void main() {
     expect(state.hasRoundDisplay,isTrue);
   });
 
+  testWidgets('Switching displays replaces controls and clears stale capabilities', (tester) async {
+    tester.view.physicalSize = const Size(370, 2200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const common = {
+      'auth_version': 1, 'sync': 2, 'local_authorized': true,
+      'weather': true, 'instrument': 1, 'caps': 1,
+    };
+    const square = {
+      ...common, 'did': '12:34:56:78:9a:bc', 'model': 'ep50',
+      'profile_v': 1, 'wall_v': 1, 'kfw': 'ep50-0.1.2', 'mag': 0, 'flk': false,
+    };
+    const round = {
+      ...common, 'did': '12:34:56:78:9a:bd', 'kfw': 'fls32-1.0.0-rc17',
+      'ota_v': 1, 'dial': 0, 'flk': true,
+    };
+    void connect(Map<String, Object?> device) {
+      state.setConn(ConnState.disconnected);
+      state.setConn(ConnState.connected);
+      state.synced = true;
+      telemetry(device);
+    }
+    Future<void> open(int tab) async {
+      state.onNavigateTab!(tab);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+    }
+
+    connect(square);
+    await tester.pumpWidget(MaterialApp(home: MainShell(state: state)));
+    expect(find.text('前舱灯板未连接'), findsOneWidget);
+    expect(find.byIcon(Icons.power_settings_new_rounded), findsNothing);
+    await tester.tap(find.text('配对前舱灯板'));
+    await tester.pump();
+    expect(ble.writes.last[1], Protocol.opPairFront);
+    await open(1);
+    expect(find.text('壁纸'), findsOneWidget);
+    expect(find.text('夜间模式'), findsOneWidget);
+    expect(find.text('地磁校准'), findsNothing);
+    expect(find.text('屏幕与声音'), findsOneWidget);
+    expect(find.text('表盘样式'), findsNothing);
+    telemetry({...square, 'mag': 1});
+    await tester.pump();
+    expect(find.text('地磁校准'), findsOneWidget);
+    await open(3);
+    expect(find.text('方屏 Wi-Fi'), findsOneWidget);
+    expect(find.text('配对车尾电机盒'), findsNothing);
+    expect(find.text('前舱电瓶'), findsNothing);
+    expect(find.textContaining('固件 OTA'), findsNothing);
+    expect(find.textContaining('圆屏'), findsNothing);
+
+    connect(round);
+    await open(3);
+    expect(find.text('圆屏 Wi-Fi'), findsOneWidget);
+    expect(find.text('固件 OTA 在线升级'), findsOneWidget);
+    expect(find.text('配对前舱灯板'), findsNothing);
+    expect(find.text('配对车尾电机盒'), findsNothing);
+    expect(find.textContaining('方屏'), findsNothing);
+    await open(1);
+    expect(find.text('表盘样式'), findsOneWidget);
+    expect(find.text('壁纸'), findsNothing);
+    expect(find.text('地磁校准'), findsNothing);
+    await open(0);
+    expect(find.text('前舱灯板未连接'), findsNothing);
+    expect(find.byIcon(Icons.power_settings_new_rounded), findsOneWidget);
+
+    connect({...square, 'weather': false, 'instrument': 0});
+    await open(1);
+    expect(find.text('壁纸'), findsOneWidget);
+    expect(find.text('更换城市'), findsNothing);
+    expect(find.text('屏幕与声音'), findsNothing);
+    expect(find.text('地磁校准'), findsNothing);
+    await open(3);
+    expect(find.textContaining('固件 OTA'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('Unlinked displays do not send light or rear commands', () async {
+    state.synced = true;
+    telemetry({'kfw': 'fls32-1.0.0-rc17', 'flk': false, 'caps': 1});
+    state.togglePower();
+    state.setBrightness(35, commit: true);
+    state.toggleParty();
+    await state.pairRearBoard();
+    expect(ble.writes, isEmpty);
+    expect(state.hasCampModule, isFalse);
+    telemetry({'flk': true});
+    state.setBrightness(35, commit: true);
+    expect(ble.writes, isNotEmpty);
+    state.setConn(ConnState.disconnected);
+    state.setConn(ConnState.connected);
+    telemetry({'rlk': true, 'park': true});
+    expect(state.hasCampModule, isTrue);
+    state.setConn(ConnState.disconnected);
+    expect(state.hasCampModule, isFalse);
+  });
+
+  test('Incomplete EP50 identity does not expose round controls', () {
+    telemetry({'kfw': 'ep50-0.1.2', 'model': 'ep50', 'profile_v': 1, 'dial': 3});
+    expect(state.showDials, isFalse);
+    expect(state.isEp50, isFalse);
+    expect(state.otaSupported, isFalse);
+    state.pushDialToKnob(2);
+    expect(ble.writes, isEmpty);
+  });
+
   testWidgets('EP50 compact desktop fits and presents photo, weather and calibration', (tester) async {
     tester.view.physicalSize=const Size(320,640);
     tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    state.ep50.telemetry({'auth_version':1,'profile_v':1,'model':'ep50','wall_v':1,'kfw':'ep50-0.1.0','did':'12:34:56:78:9a:bc'});
+    state.ep50.telemetry({'mag':1,'auth_version':1,'profile_v':1,'model':'ep50','wall_v':1,'kfw':'ep50-0.1.0','did':'12:34:56:78:9a:bc'});
     await tester.pumpWidget(MaterialApp(home:Scaffold(body:Ep50Desktop(state))));
     expect(find.textContaining('854'),findsOneWidget);
     await tester.drag(find.byType(ListView).first,const Offset(0,-430));
@@ -372,7 +541,6 @@ void main() {
   test(
     'OJoy follows local dial, lamp mode, battery and voice availability',
     () {
-      state.campModuleManual = true;
       telemetry({
         'test': true,
         'dial': 3,
@@ -552,7 +720,6 @@ void main() {
   );
 
   test('Parking must be reported and is lost across sessions', () {
-    state.campModuleManual = true;
     expect(state.canJog, isFalse);
     state.startMotorJog(0, CampMotorDir.open);
     expect(ble.writes, isEmpty);

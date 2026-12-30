@@ -20,6 +20,37 @@ class LightsScreen extends StatelessWidget {
     if (!state.isConnected || !state.synced || !state.canControl) {
       return _ConnectDial(state: state);
     }
+    if (state.needsFrontPairing) {
+      final zh = state.zh;
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.settings_input_antenna_rounded,
+                  size: 46, color: AppColors.cyan),
+              const SizedBox(height: 18),
+              Text(zh ? '前舱灯板未连接' : 'Front board offline',
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 12),
+              Text(
+                zh ? '已配对的灯板上电后会自动连接。首次配对时，长按灯板 BOOT 键 3 秒，指示灯快闪后松手，在 30 秒内点击下方按钮。'
+                   : 'Paired boards reconnect automatically. For first use, hold BOOT for 3 seconds. Release when the LED flashes fast, then pair within 30 seconds.',
+                style: const TextStyle(color: AppColors.textLo, height: 1.6),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 22),
+              FilledButton.icon(
+                onPressed: state.pairFrontBoard,
+                icon: const Icon(Icons.bluetooth_searching_rounded),
+                label: Text(s.pairFront),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final tel = state.telemetry;
     final mainAct = state.sectionAct(kSectionMain);
     final auxAct = state.sectionAct(kSectionAux);
@@ -889,7 +920,7 @@ class _ConnectDial extends StatelessWidget {
     final known = state.savedDeviceId?.isNotEmpty == true;
     final retry = idle && known && state.ble != null;
     final title = idle
-        ? (zh ? '连接设备' : 'Connect your dial')
+        ? (zh ? '连接设备' : 'Connect your device')
         : state.canControl
         ? state.s.syncing
         : state.linkLabel;
@@ -898,10 +929,10 @@ class _ConnectDial extends StatelessWidget {
               ? state.boundDeviceName
               : zh
               ? '打开设备并靠近手机，连接后即可控灯。'
-              : 'Turn on the dial and keep it near your phone.')
+              : 'Turn on the device and keep it near your phone.')
         : state.isConnected && !state.canControl
         ? state.controlHint
-        : (zh ? '等待设备返回灯光状态' : 'Waiting for light settings from the dial');
+        : (zh ? '等待设备返回灯光状态' : 'Waiting for light settings from the device');
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(28),

@@ -82,7 +82,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
     final ready =
         wake == tone.id && !state.aiConfigPending && !state.aiConfigDiverged;
     final wakeInfo = muted
-        ? (zh ? (state.isEp50 ? '方屏静音，调高音量即可听到回复' : '圆屏静音，调高音量即可听到回复') : 'Raise dial volume to hear replies')
+        ? (zh ? (state.isEp50 ? '方屏静音，调高音量即可听到回复' : '圆屏静音，调高音量即可听到回复') : 'Raise device volume to hear replies')
         : state.aiConfigDiverged
         ? (zh ? '等待云端确认音色' : 'Waiting for cloud confirmation')
         : wake == 'legacy'
@@ -136,7 +136,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                         const SizedBox(height: 3),
                         Text(
                           !state.isConnected
-                              ? (zh ? '请先连接设备' : 'Connect your dial')
+                              ? (zh ? '请先连接设备' : 'Connect your device')
                               : !state.aiEnabled
                               ? (zh ? '语音已关闭' : 'Voice off')
                               : live
@@ -281,7 +281,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
                   ),
                   if (state.voiceActive)
                     Text(
-                      zh ? '设备对话中' : 'On dial',
+                      zh ? '设备对话中' : 'On device',
                       style: const TextStyle(
                         fontSize: 12,
                         color: AppColors.online,
@@ -466,6 +466,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
           ),
         ),
         const SizedBox(height: 16),
+        if (!state.needsFrontPairing && state.canControl)
         ExpansionTile(
           key: const PageStorageKey('voice-shortcuts'),
           tilePadding: const EdgeInsets.symmetric(horizontal: 6),
@@ -526,7 +527,7 @@ class _AiVoiceScreenState extends State<AiVoiceScreen> {
             style: const TextStyle(color: AppColors.textHi, fontSize: 13),
           ),
           subtitle: Text(
-            zh ? '只影响手机，设备音量独立调节' : 'Dial volume is independent',
+            zh ? '只影响手机，设备音量独立调节' : 'Device volume is independent',
             style: const TextStyle(color: AppColors.textLo, fontSize: 11),
           ),
           activeTrackColor: AppColors.online,
@@ -1096,7 +1097,7 @@ class _DialVolumeState extends State<_DialVolume> {
         ),
         const SizedBox(width: 8),
         Text(
-          st.zh ? (st.isEp50 ? '方屏音量' : '圆屏音量') : 'Dial volume',
+          st.zh ? (st.isEp50 ? '方屏音量' : '圆屏音量') : 'Device volume',
           style: const TextStyle(color: AppColors.textLo, fontSize: 13),
         ),
         Expanded(
@@ -1326,7 +1327,7 @@ class _SoundPickerState extends State<_SoundPicker> {
                     !st.canEditVoice || st.boundDeviceId != device
                         ? (zh
                               ? '连接设备并完成同步后可修改'
-                              : 'Connect and sync the dial to edit.')
+                              : 'Connect and sync the device to edit.')
                         : voice
                         ? (zh
                               ? '试听由手机播放，确认后同步唤醒和对话音色。'

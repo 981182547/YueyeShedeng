@@ -6,6 +6,7 @@ import '../models/knob_models.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import '../widgets/dial_preview.dart';
+import '../widgets/display_settings.dart';
 import '../widgets/weather_panel.dart';
 import '../models/weather.dart';
 
@@ -18,7 +19,12 @@ class DialsScreen extends StatelessWidget {
     final st = state;
     final s = st.s;
     final zh = st.zh;
-    final dial = kDialThemes[st.selectedDialId];
+    final themes = st.weatherCapable
+        ? kDialThemes
+        : kDialThemes.where((d) => d.id != weatherDialId).toList();
+    final dial = themes.firstWhere((d) => d.id == st.selectedDialId,
+        orElse: () => themes.first);
+    final settings = st.instrument.supported;
     final active = st.telemetry.activeDialId;
     final weather = dial.id == weatherDialId;
     final applied = st.isConnected && dial.id == active;
@@ -26,38 +32,40 @@ class DialsScreen extends StatelessWidget {
     final size = math.min(274.0, MediaQuery.sizeOf(context).width * .67);
     final color = dial.accent;
     void step(int delta) =>
-        st.previewDial((dial.id + delta) % kDialThemes.length);
+        st.previewDial(themes[(themes.indexOf(dial) + delta) % themes.length].id);
     return ListView(
       key: ValueKey(st.instrumentPanel),
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
       children: [
-        SegmentedButton<bool>(
-          showSelectedIcon: false,
-          style: SegmentedButton.styleFrom(
-            selectedBackgroundColor: AppColors.surfaceHi,
-            selectedForegroundColor: AppColors.cyan,
-            foregroundColor: AppColors.textLo,
-            minimumSize: const Size(0, 48),
-            side: const BorderSide(color: AppColors.border),
-          ),
-          segments: [
-            ButtonSegment(value: false, label: Text(zh ? '表盘样式' : 'Dials')),
-            ButtonSegment(
-              value: true,
-              label: Text(zh ? '调平与设置' : 'Level & settings'),
+        if (settings) ...[
+          SegmentedButton<bool>(
+            showSelectedIcon: false,
+            style: SegmentedButton.styleFrom(
+              selectedBackgroundColor: AppColors.surfaceHi,
+              selectedForegroundColor: AppColors.cyan,
+              foregroundColor: AppColors.textLo,
+              minimumSize: const Size(0, 48),
+              side: const BorderSide(color: AppColors.border),
             ),
-          ],
-          selected: {st.instrumentPanel},
-          onSelectionChanged: (choice) => st.openInstrumentPanel(choice.first),
-        ),
-        const SizedBox(height: 12),
-        if (!st.instrumentPanel) ...[
-          _Panel(
+            segments: [
+              ButtonSegment(value: false, label: Text(zh ? '表盘样式' : 'Dials')),
+              ButtonSegment(
+                value: true,
+                label: Text(zh ? '调平与设置' : 'Level & settings'),
+              ),
+            ],
+            selected: {st.instrumentPanel},
+            onSelectionChanged: (choice) => st.openInstrumentPanel(choice.first),
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (!settings || !st.instrumentPanel) ...[
+          DisplayPanel(
             child: Column(
               children: [
                 Row(
                   children: [
-                    Expanded(child: Text(dial.name(zh), style: _heading)),
+                    Expanded(child: Text(dial.name(zh), style: displayHeading)),
                     if (!applied && active >= 0)
                       TextButton(
                         onPressed: () => st.previewDial(active),
@@ -155,7 +163,8 @@ class DialsScreen extends StatelessWidget {
                             pending
                                 ? s.dialWaiting
                                 : applied
-                                ? (zh ? '圆屏已显示' : 'Applied')
+                                ? (weather ? (zh ? '天气表盘已启用' : 'Weather face active')
+                                    : (zh ? '圆屏已显示' : 'Applied'))
                                 : !st.isConnected
                                 ? (zh ? '连接设备后应用' : 'Connect to apply')
                                 : !st.canControl
@@ -189,8 +198,8 @@ class DialsScreen extends StatelessWidget {
                 ],
                 const SizedBox(height: 18),
                 Row(children:[
-                  Expanded(child:Text(s.dialGallery, style: _heading)),
-                  if(!weather) TextButton.icon(
+                  Expanded(child:Text(s.dialGallery, style: displayHeading)),
+                  if (!weather && st.weatherCapable) TextButton.icon(
                     onPressed:()=>st.previewDial(weatherDialId),
                     icon:const Icon(Icons.cloud_outlined,size:19),
                     label:Text(zh?'天气':'Weather')),
@@ -205,7 +214,7 @@ class DialsScreen extends StatelessWidget {
                   mainAxisSpacing: 9,
                   crossAxisSpacing: 9,
                   children: [
-                    for (final d in kDialThemes)
+                    for (final d in themes)
                       Semantics(
                         button: true,
                         selected: d.id == dial.id,
@@ -280,252 +289,13 @@ class DialsScreen extends StatelessWidget {
             ),
           ),
         ] else ...[
-          _LevelPanel(state: st),
-          const SizedBox(height: 14),
-          _Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(zh ? '屏幕与声音' : 'Display & sound', style: _heading),
-                if (!st.instrument.settingsOk)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      zh ? '圆屏未能保存设置，重启后可能恢复原值' : 'Could not save settings. Changes may be lost on restart.',
-                      style: const TextStyle(color: AppColors.amber),
-                    ),
-                  ),
-                _Adjustment(
-                  state: st,
-                  channel: 1,
-                  title: s.screenBright,
-                  icon: Icons.brightness_6_outlined,
-                ),
-                _Adjustment(
-                  state: st,
-                  channel: 2,
-                  title: zh ? '扬声器音量' : 'Speaker volume',
-                  icon: Icons.volume_up_outlined,
-                ),
-              ],
-            ),
-          ),
+          DisplaySettings(state: st),
         ],
       ],
     );
   }
 }
 
-const _heading = TextStyle(
-  color: AppColors.textHi,
-  fontSize: 17,
-  fontWeight: FontWeight.bold,
-);
-
-class _Panel extends StatelessWidget {
-  final Widget child;
-  const _Panel({required this.child});
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      color: AppColors.surface,
-      borderRadius: BorderRadius.circular(22),
-      border: Border.all(color: AppColors.border),
-    ),
-    child: child,
-  );
-}
-
-class _LevelPanel extends StatelessWidget {
-  final AppState state;
-  const _LevelPanel({required this.state});
-  @override
-  Widget build(BuildContext context) {
-    final st = state;
-    final s = st.s;
-    final t = st.telemetry;
-    final inst = st.instrument;
-    final ready = st.canControl && inst.supported && t.hasAttitude;
-    final message = !st.isConnected
-        ? (st.zh ? '请先连接圆屏' : 'Connect the device first')
-        : !st.canControl
-        ? st.controlHint
-        : !inst.supported
-        ? (st.zh
-              ? '等待设备支持，OJoy 需升级至 0.5.0 或以上'
-              : 'Waiting for support. OJoy requires 0.5.0 or newer.')
-        : !t.hasAttitude
-        ? s.attitudeWaiting
-        : s.levelMessage(inst.result);
-    Widget metric(String name, double? v) => Expanded(
-      child: Column(
-        children: [
-          Text(
-            name,
-            style: const TextStyle(fontSize: 13, color: AppColors.textLo),
-          ),
-          FittedBox(
-            child: Text(
-              angle(v),
-              style: const TextStyle(
-                fontSize: 29,
-                fontWeight: FontWeight.w600,
-                fontFeatures: [FontFeature.tabularFigures()],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-    return _Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: 12,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(st.zh ? '姿态调平' : 'Level calibration', style: _heading),
-              if (inst.calibrated != null)
-                Text(
-                  inst.calibrated!
-                      ? (st.zh ? '基准已保存' : 'Reference saved')
-                      : (st.zh ? '未设置基准' : 'No reference'),
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: inst.calibrated!
-                        ? AppColors.online
-                        : AppColors.textLo,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              metric(s.rollLabel, t.rollDeg),
-              const Icon(
-                Icons.screen_rotation_alt_rounded,
-                color: AppColors.cyan,
-              ),
-              metric(s.pitchLabel, t.pitchDeg),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              message,
-              style: TextStyle(
-                fontSize: 14,
-                height: 1.45,
-                color: inst.result == 'saved' && ready
-                    ? AppColors.online
-                    : inst.result.isEmpty || inst.busy
-                    ? AppColors.textLo
-                    : AppColors.amber,
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.cyan,
-                side: const BorderSide(color: AppColors.border),
-              ),
-              onPressed: ready && !inst.busy ? st.calibrateImu : null,
-              icon: inst.busy
-                  ? const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.center_focus_strong),
-              label: Text(
-                inst.busy ? (st.zh ? '正在调平' : 'Calibrating') : s.calibrateImu,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Adjustment extends StatefulWidget {
-  final AppState state;
-  final int channel;
-  final String title;
-  final IconData icon;
-  const _Adjustment({
-    required this.state,
-    required this.channel,
-    required this.title,
-    required this.icon,
-  });
-  @override
-  State<_Adjustment> createState() => _AdjustmentState();
-}
-
-class _AdjustmentState extends State<_Adjustment> {
-  double? drag;
-  @override
-  Widget build(BuildContext context) {
-    final st = widget.state;
-    final inst = st.instrument;
-    final c = widget.channel;
-    final min = c == 1 ? 5.0 : 0.0;
-    final current = inst.value(c);
-    final enabled = st.canControl && current != null;
-    final v = current == null
-        ? min
-        : (enabled ? drag : null) ?? current.toDouble();
-    return Column(
-      children: [
-        const SizedBox(height: 14),
-        Row(
-          children: [
-            Icon(widget.icon, color: AppColors.cyan, size: 20),
-            const SizedBox(width: 9),
-            Expanded(child: Text(widget.title)),
-            if (inst.pending(c))
-              const Icon(Icons.sync, size: 16, color: AppColors.textLo),
-            Text(
-              current != null ? '${v.round()}%' : '--',
-              style: const TextStyle(
-                color: AppColors.cyan,
-                fontWeight: FontWeight.w700,
-                fontSize: 17,
-              ),
-            ),
-          ],
-        ),
-        Slider(
-          min: min,
-          max: 100,
-          activeColor: AppColors.cyan,
-          value: v,
-          semanticFormatterCallback: (value) => '${value.round()}%',
-          onChanged: enabled ? (x) => setState(() => drag = x) : null,
-          onChangeEnd: enabled
-              ? (x) {
-                  setState(() => drag = null);
-                  if (st.canControl) {
-                    inst.adjust(c, x.round());
-                  }
-                }
-              : null,
-        ),
-      ],
-    );
-  }
-}
-
-/// Keep the gesture across live telemetry rebuilds. Preview only, never apply.
 class _DialSwipe extends StatefulWidget {
   final double size;
   final ValueChanged<int> step;

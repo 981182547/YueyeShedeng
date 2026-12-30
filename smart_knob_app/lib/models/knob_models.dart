@@ -373,7 +373,7 @@ class WifiStatus {
 }
 
 /// 固件 OTA 升级状态。
-enum OtaPhase { idle, checking, available, upToDate, downloading, flashing, done, error }
+enum OtaPhase { idle, checking, available, upToDate, preparing, downloading, flashing, restarting, done, error }
 
 class OtaState {
   final OtaPhase phase;

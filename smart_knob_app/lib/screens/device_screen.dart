@@ -75,6 +75,15 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       ),
                     ),
                     if (st.isConnected) ...[
+                        if (st.isEp50 || st.isFls32) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            st.isEp50
+                                ? (zh ? 'EP50 方屏 · 854 × 480 · 双麦克风' : 'EP50 · 854 × 480 · Dual microphones')
+                                : (zh ? 'FLS32 圆屏' : 'FLS32 · Round display'),
+                            style: const TextStyle(color: AppColors.cyan, fontSize: 12),
+                          ),
+                        ],
                       const SizedBox(height: 3),
                       Text(
                         [
@@ -171,6 +180,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 ],
               ),
               const SizedBox(height: 12),
+                if (st.isConnected && (st.testBoard || st.isEp50 || st.isFls32 || st.hasCampModule))
               Row(
                 children: [
                   if (st.testBoard) ...[
@@ -198,23 +208,19 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       ),
                     ),
                   ] else ...[
-                    Expanded(
-                      child: _TelemetryTile(
-                        label: s.vehicleBattery,
-                        value: st.isConnected && tel.vehicleVolts != null
-                            ? (tel.lowVehicleBattery
-                                  ? (zh ? '偏低' : 'Low')
-                                  : (zh ? '正常' : 'OK'))
-                            : '--',
-                        icon: Icons.directions_car_filled_rounded,
-                        color: !st.isConnected || tel.vehicleVolts == null
-                            ? AppColors.textLo
-                            : (tel.lowVehicleBattery
-                                  ? AppColors.amber
-                                  : AppColors.cyan),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
+                      if (tel.vehicleVolts != null) ...[
+                        Expanded(
+                          child: _TelemetryTile(
+                            label: s.vehicleBattery,
+                            value: tel.lowVehicleBattery
+                                ? (zh ? '偏低' : 'Low')
+                                : (zh ? '正常' : 'OK'),
+                            icon: Icons.directions_car_filled_rounded,
+                            color: tel.lowVehicleBattery ? AppColors.amber : AppColors.cyan,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                     Expanded(
                       child: _TelemetryTile(
                         label: s.frontLink,
@@ -286,7 +292,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     },
                   ),
                 )
-              else if (st.canControl && st.synced)
+                else if (st.canControl && st.synced &&
+                    (st.needsFrontPairing || st.hasCampModule))
                 Row(
                   children: [
                     Expanded(
@@ -322,40 +329,42 @@ class _DeviceScreenState extends State<DeviceScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: st.isConnected
-                            ? () {
-                                HapticFeedback.mediumImpact();
-                                st.pairRearBoard();
-                              }
-                            : null,
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.textHi,
-                          side: const BorderSide(color: AppColors.border),
-                          backgroundColor: AppColors.surfaceHi,
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(11),
+                    if (st.hasCampModule) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: st.isConnected
+                              ? () {
+                                  HapticFeedback.mediumImpact();
+                                  st.pairRearBoard();
+                                }
+                              : null,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.textHi,
+                            side: const BorderSide(color: AppColors.border),
+                            backgroundColor: AppColors.surfaceHi,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(11),
+                            ),
                           ),
-                        ),
-                        icon: const Icon(
-                          Icons.holiday_village_rounded,
-                          size: 16,
-                          color: AppColors.cyan,
-                        ),
-                        label: Text(
-                          s.pairRear,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                          icon: const Icon(
+                            Icons.holiday_village_rounded,
+                            size: 16,
+                            color: AppColors.cyan,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          label: Text(
+                            s.pairRear,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
             ],
@@ -370,11 +379,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
               _CardTitle(
                 icon: Icons.wifi_rounded,
                 color: AppColors.online,
-                title: s.wifiCardTitle,
+                title: st.isEp50 || st.isFls32 ? s.wifiCardTitle : 'Wi-Fi',
                 subtitle: !st.canProvision
                     ? (zh
                           ? '连接并授权设备后即可配网'
-                          : 'Connect and authorize your dial first.')
+                          : 'Connect and authorize your device first.')
                     : linked
                     ? null
                     : s.wifiCardSub,
@@ -630,15 +639,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        if(st.isEp50) Material(type:MaterialType.transparency,child:ListTile(
-          leading:const Icon(Icons.monitor_rounded),
-          title:Text(zh?'EP50 横屏 · 双麦克风':'EP50 · Dual microphones'),
-          subtitle:Text('854 × 480   ·   ${tel.knobFw}'),
-        )),
-        if (st.canControl &&
-            st.synced &&
-            !st.testBoard &&
-            st.hasRoundDisplay && tel.knobFw.isNotEmpty) ...[
+        if (st.otaSupported ||
+            (st.isFls32 && ota.phase == OtaPhase.restarting)) ...[
           // 固件 OTA 升级
           _Card(
             child: Column(
@@ -649,7 +651,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                   color: AppColors.accent,
                   title: s.otaCardTitle,
                   trailing: _Pill(
-                    text: 'v${tel.knobFw}',
+                    text: tel.knobFw,
                     color: AppColors.cyan,
                   ),
                 ),
@@ -668,6 +670,10 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       fontSize: 11.5,
                     ),
                   ),
+                ],
+                if (st.otaHint.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(st.otaHint, style: const TextStyle(color: AppColors.cyan, fontSize: 13)),
                 ],
                 if (ota.phase == OtaPhase.available ||
                     ota.phase == OtaPhase.downloading ||
@@ -688,11 +694,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
                         Text(
                           ota.phase == OtaPhase.done
                               ? (zh
-                                    ? '已升级至 v${ota.latestVersion}'
-                                    : 'Updated to v${ota.latestVersion}')
+                                    ? '已升级至 ${ota.latestVersion}'
+                                    : 'Updated to ${ota.latestVersion}')
                               : (zh
-                                    ? '发现新版本 v${ota.latestVersion}'
-                                    : 'New version v${ota.latestVersion}'),
+                                    ? '发现新版本 ${ota.latestVersion}'
+                                    : 'New version ${ota.latestVersion}'),
                           style: TextStyle(
                             color: ota.phase == OtaPhase.done
                                 ? AppColors.online
@@ -749,8 +755,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                                   ? '正在通过 Wi-Fi 下载固件…'
                                   : 'Downloading firmware…')
                             : (zh
-                                  ? '正在写入 Flash，请勿断电…'
-                                  : 'Flashing… keep power on'),
+                                  ? '正在校验固件，请勿断电…'
+                                  : 'Verifying… keep power on'),
                         style: const TextStyle(
                           color: AppColors.cyan,
                           fontSize: 11.5,
@@ -780,15 +786,13 @@ class _DeviceScreenState extends State<DeviceScreen> {
                     ),
                   ),
                 ],
-                const SizedBox(height: 10),
-                Row(
+                if (st.otaSupported) const SizedBox(height: 10),
+                if (st.otaSupported) Row(
                   children: [
                     Expanded(
                       child: OutlinedButton(
                         onPressed:
-                            ota.phase == OtaPhase.checking ||
-                                ota.phase == OtaPhase.downloading ||
-                                ota.phase == OtaPhase.flashing
+                            !st.otaSupported || st.otaBusy
                             ? null
                             : st.checkOtaUpdate,
                         style: OutlinedButton.styleFrom(
@@ -822,8 +826,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       Expanded(
                         child: FilledButton(
                           onPressed:
-                              ota.phase == OtaPhase.downloading ||
-                                  ota.phase == OtaPhase.flashing
+                              !st.otaSupported || st.otaHint.isNotEmpty
                               ? null
                               : st.startOtaUpgrade,
                           style: FilledButton.styleFrom(
@@ -878,79 +881,6 @@ class _DeviceScreenState extends State<DeviceScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        if (st.hasRoundDisplay && !st.testBoard) ...[
-          // 硬件套装适配（纯射灯 4-Tab vs 含露营车尾盒 5-Tab）
-          _Card(
-            borderColor: st.hasCampModule
-                ? AppColors.online.withValues(alpha: 0.45)
-                : AppColors.border,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _CardTitle(
-                  icon: Icons.extension_rounded,
-                  color: st.hasCampModule ? AppColors.online : AppColors.textLo,
-                  title: s.moduleCompatTitle,
-                  trailing: _Pill(
-                    text: st.hasCampModule
-                        ? (zh ? '射灯与露营' : 'Full kit')
-                        : (zh ? '射灯' : 'Lights'),
-                    color: st.hasCampModule ? AppColors.online : AppColors.cyan,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  st.hasCampModule
-                      ? s.moduleCompatFull
-                      : s.moduleCompatLightsOnly,
-                  style: TextStyle(
-                    color: st.hasCampModule
-                        ? AppColors.online
-                        : AppColors.textLo,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            s.moduleCompatSwitch,
-                            style: const TextStyle(
-                              color: AppColors.textHi,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            s.moduleCompatSub,
-                            style: const TextStyle(
-                              color: AppColors.textLo,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Switch(
-                      value: st.hasCampModule,
-                      onChanged: (v) {
-                        HapticFeedback.selectionClick();
-                        st.setCampModuleEnabled(v);
-                      },
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
       ],
     );
   }
@@ -1095,9 +1025,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
 
 class _Card extends StatelessWidget {
   final Widget child;
-  final Color borderColor;
 
-  const _Card({required this.child, this.borderColor = AppColors.border});
+  const _Card({required this.child});
 
   @override
   Widget build(BuildContext context) {
@@ -1106,7 +1035,7 @@ class _Card extends StatelessWidget {
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: borderColor),
+        border: Border.all(color: AppColors.border),
       ),
       child: child,
     );
