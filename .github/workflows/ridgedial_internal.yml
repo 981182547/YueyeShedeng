@@ -1,6 +1,12 @@
-name: RidgeDial internal TestFlight
+name: RidgeDial TestFlight
 on:
   workflow_dispatch:
+    inputs:
+      external_beta:
+        description: Allow this build to be submitted for external TestFlight review
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 concurrency: ridgedial-testflight
@@ -9,7 +15,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     # Keep an Intel fallback available when the arm64 queue is saturated.
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 65
     defaults:
       run:
         working-directory: smart_knob_app
@@ -28,6 +34,7 @@ jobs:
           flutter build ios --release --no-codesign
       - name: Verify distribution profile and install identity
         env:
+          EXTERNAL_BETA: ${{ inputs.external_beta && 'true' || 'false' }}
           CERT: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
           PASS: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
           PROFILE: ${{ secrets.RIDGEDIAL_PROVISION_PROFILE_BASE64 }}
@@ -77,10 +84,13 @@ jobs:
           project.write_text(s[:pos]+'\n'+'\n'.join(settings)+s[pos:])
           opts = dict(method='app-store-connect',destination='export',teamID=team,signingStyle='manual',
                       signingCertificate='Apple Distribution',provisioningProfiles={bundle:p['Name']},
-                      manageAppVersionAndBuildNumber=False,testFlightInternalTestingOnly=True)
+                      manageAppVersionAndBuildNumber=False)
+          if os.environ.get('EXTERNAL_BETA') != 'true':
+              opts['testFlightInternalTestingOnly'] = True
+          print('External beta eligible:', 'testFlightInternalTestingOnly' not in opts)
           (tmp/'rd-export.plist').write_bytes(plistlib.dumps(opts))
           PY
-      - name: Archive and export internal IPA
+      - name: Archive and export TestFlight IPA
         run: |
           set -euo pipefail
           xcodebuild -quiet -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/rd.xcarchive" archive
@@ -89,6 +99,9 @@ jobs:
           app="$RUNNER_TEMP/rd-check/Payload/Runner.app"
           codesign --verify --strict "$app"
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.auroraspotlight.knob
+          version=$(awk '/^version: / {print $2; exit}' pubspec.yaml)
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "${version%+*}"
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "${version##*+}"
       - name: Upload to TestFlight
         env:
           KEY: ${{ secrets.APPSTORE_API_KEY_ID }}
