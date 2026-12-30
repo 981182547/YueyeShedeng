@@ -1,6 +1,6 @@
 import 'dart:async';
 import '../features/ep50/controller.dart';
-import '../features/ota/fls32_release.dart';
+import '../features/ota/display_release.dart';
 import '../features/altitude/live_altitude.dart';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -1665,8 +1665,11 @@ class AppState extends ChangeNotifier {
   bool? altitudeOnDial;
   Timer? _otaWatch;
   String? _otaDevice, _rebootDevice;
-  bool get otaSupported => _otaDevice != null && hasRoundDisplay &&
-      canControl && synced && !testBoard && Fls32Release.supported(telemetry.knobFw);
+  DisplayRelease get _release => isEp50 ? DisplayRelease.ep50 : DisplayRelease.fls32;
+  bool get otaSupported => _otaDevice != null && (isFls32 || isEp50) &&
+      canControl && synced && !testBoard && _release.supported(telemetry.knobFw);
+  bool get otaInstalling => otaBusy &&
+      ota.phase != OtaPhase.checking && ota.phase != OtaPhase.restarting;
   bool get otaBusy => switch (ota.phase) {
     OtaPhase.checking || OtaPhase.preparing || OtaPhase.downloading ||
     OtaPhase.flashing || OtaPhase.restarting => true,
@@ -1675,16 +1678,19 @@ class AppState extends ChangeNotifier {
 
   String get otaHint {
     if (ota.phase == OtaPhase.restarting) {
-      return zh ? '圆屏正在重启，请保持供电。重连后将核对版本。' : 'Restarting. Keep power on and reconnect to verify.';
+      return zh ? '设备正在重启，请保持供电。重连后将核对版本。' : 'Restarting. Keep power on and reconnect to verify.';
     }
-    if (!Fls32Release.supported(telemetry.knobFw)) {
-      return zh ? '此版本需先用 USB 安装一次支持在线升级的圆屏固件。' : 'Install the OTA-ready dial firmware once over USB.';
+    if (!_release.supported(telemetry.knobFw)) {
+      return zh ? '此版本需先用 USB 安装一次支持在线升级的设备固件。' : 'Install the OTA-ready device firmware once over USB.';
     }
-    if (!otaSupported) return zh ? '等待圆屏完成启动自检' : 'Waiting for the dial startup check';
-    if (ota.phase == OtaPhase.preparing) return zh ? '等待圆屏确认升级…' : 'Waiting for the dial…';
+    if (!otaSupported) return zh ? '等待设备完成启动自检' : 'Waiting for the device startup check';
+    if (ota.phase == OtaPhase.preparing) return zh ? '等待设备确认升级…' : 'Waiting for the device…';
     if (ota.phase != OtaPhase.available) return '';
+    if (isEp50 && ep50.busy) {
+      return zh ? '请等待壁纸传输完成。' : 'Wait for the wallpaper transfer to finish.';
+    }
     if (wifiStatus.state != WifiConnState.connected) {
-      return zh ? '请先在上方将圆屏连上可联网的 Wi-Fi。' : 'Connect the dial to Wi-Fi with internet access.';
+      return zh ? '请先在上方将设备连上可联网的 Wi-Fi。' : 'Connect the device to Wi-Fi with internet access.';
     }
     if (voiceActive || chMask != 0 || flashMask != 0 || party) {
       return zh ? '请先结束语音对话并关闭灯光。' : 'End voice chat and turn off the lights first.';
@@ -1694,9 +1700,11 @@ class AppState extends ChangeNotifier {
 
   void _observeUpdate(String did, Map packet, bool owned) {
     final fw = packet['kfw'];
-    final ready = hasRoundDisplay && owned && packet['ota_v'] == 1 &&
-        fw is String && Fls32Release.supported(fw);
-    if ((_otaDevice != null && _otaDevice != did) ||
+    final ready = (hasRoundDisplay || (isEp50 && packet['hw'] == 'D1.5')) &&
+        owned && packet['ota_v'] == 1 &&
+        fw is String && _release.supported(fw);
+    if ((ota.latestVersion.isNotEmpty && !_release.supported(ota.latestVersion)) ||
+        (_otaDevice != null && _otaDevice != did) ||
         (_rebootDevice != null && _rebootDevice != did)) {
       _otaWatch?.cancel();
       _rebootDevice = null;
@@ -1710,7 +1718,7 @@ class AppState extends ChangeNotifier {
       ota = fw == ota.latestVersion
           ? ota.copyWith(phase: OtaPhase.done, progress: 100)
           : OtaState(phase: OtaPhase.error, message: zh
-              ? '当前版本 $fw，升级未生效。' : 'The dial is running $fw. Update not applied.');
+              ? '当前版本 $fw，升级未生效。' : 'The device is running $fw. Update not applied.');
     }
   }
 
@@ -1722,7 +1730,7 @@ class AppState extends ChangeNotifier {
       if (_disposed) return;
       _rebootDevice = null;
       ota = OtaState(phase: OtaPhase.error, message: zh
-          ? '尚未收到圆屏确认。请保持供电，重连后核对版本。'
+          ? '尚未收到设备确认。请保持供电，重连后核对版本。'
           : 'No confirmation. Keep power on and reconnect to check the version.');
       notifyListeners();
     });
@@ -1745,10 +1753,10 @@ class AppState extends ChangeNotifier {
     if (phase == OtaPhase.error) {
       _otaWatch?.cancel();
       final reason = switch (data.length >= 3 ? data[2] : 0) {
-        1 => zh ? '圆屏未连接 Wi-Fi' : 'Dial Wi-Fi disconnected',
-        2 => zh ? '请先关闭灯光，结束语音或配网。' : 'Stop lighting, voice or Wi-Fi setup first.',
-        3 => zh ? '请确认圆屏已激活并完成启动自检。' : 'Check activation and startup.',
-        4 => zh ? '网络中断或服务不可用，请检查设备网络。' : 'Check the dial internet connection.',
+        1 => zh ? '设备未连接 Wi-Fi' : 'Device Wi-Fi disconnected',
+        2 => zh ? '请关闭灯光，等待语音、配网或传输结束。' : 'Stop lights, voice, setup or transfers first.',
+        3 => zh ? '请确认设备已激活并完成启动自检。' : 'Check activation and startup.',
+        4 => zh ? '网络中断或服务不可用，请检查设备网络。' : 'Check the device internet connection.',
         5 => zh ? '更新包不匹配或校验失败，请重新检查更新。' : 'Package changed or verification failed.',
         6 => zh ? '写入失败，请检查设备。' : 'Could not write the update.',
         7 => zh ? '连接或授权失效，请重新连接。' : 'Reconnect and authorize the device.',
@@ -1774,12 +1782,12 @@ class AppState extends ChangeNotifier {
     ota = const OtaState(phase: OtaPhase.checking);
     notifyListeners();
     try {
-      final res = await api.checkOta(current).timeout(const Duration(seconds: 15));
+      final res = await api.checkOta(current, board: _release.name).timeout(const Duration(seconds: 15));
       if (!_current(session) || ota.phase != OtaPhase.checking) return;
       if (!otaSupported || did != _otaDevice || telemetry.knobFw != current) {
         throw StateError('Dial changed');
       }
-      final latest = Fls32Release.target(res, current);
+      final latest = _release.target(res, current);
       ota = OtaState(
         latestVersion: latest ?? current,
         changelogZh: (res['notes_zh'] as String?) ?? '',
@@ -1795,7 +1803,10 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> startOtaUpgrade() async {
-    if (!otaSupported || ota.phase != OtaPhase.available || otaHint.isNotEmpty) return;
+    if (!otaSupported || ota.phase != OtaPhase.available || otaHint.isNotEmpty ||
+        !_release.newer(telemetry.knobFw, ota.latestVersion)) {
+      return;
+    }
     final session = _session;
     ota = ota.copyWith(phase: OtaPhase.preparing, progress: 0);
     _watchUpdate(15);

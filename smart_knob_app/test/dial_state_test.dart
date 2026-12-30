@@ -138,6 +138,54 @@ void main() {
   int requestId() =>
       ByteData.sublistView(Uint8List.fromList(ble.writes.last)).getUint32(4);
 
+  const square = {
+    'did': '12:34:56:78:9a:bc', 'auth_version': 1, 'sync': 2, 'local_authorized': true,
+    'model': 'ep50', 'profile_v': 1, 'wall_v': 1, 'hw': 'D1.5',
+    'kfw': 'ep50-0.1.3', 'ota_v': 1,
+  };
+  testWidgets('Only OTA-ready D1.5 EP50 gets the update card', (tester) async {
+    tester.view.physicalSize = const Size(370, 2300);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    state.onDeviceMessage(Protocol.opStatus, [0,0,0,100,Protocol.fwVersionMin,0,0,0,0]);
+    for (final delta in [
+      {'kfw':'ep50-0.1.2'}, {'hw':'other'}, {'ota_v':0}, {'local_authorized':false},
+    ]) {
+      telemetry({...square, ...delta});
+      expect(state.otaSupported, isFalse);
+    }
+    telemetry(square);
+    expect(state.otaSupported, isTrue);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: DeviceScreen(state: state))));
+    expect(find.text('固件 OTA 在线升级'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final rollback in [false, true]) {
+    test('EP50 validates the rebooted image, rollback=$rollback', () async {
+      state.onDeviceMessage(Protocol.opStatus, [0,0,0,100,Protocol.fwVersionMin,0,0,0,0]);
+      telemetry(square);
+      state.wifiStatus = const WifiStatus(state: WifiConnState.connected);
+      state.ota = const OtaState(phase: OtaPhase.available, latestVersion: 'fls32-1.0.0-rc17');
+      await state.startOtaUpgrade();
+      expect(ble.writes.where((w) => w[1] == 0x35), isEmpty);
+      const target = 'ep50-0.1.4';
+      state.ota = const OtaState(phase: OtaPhase.available, latestVersion: target);
+      await state.startOtaUpgrade();
+      expect(ble.writes.where((w) => w[1] == 0x35).single, Protocol.otaStart(target));
+      state.onDeviceMessage(0x36,[1,20,0]);
+      expect(state.ota.progress,20);
+      state.onDeviceMessage(0x36,[3,100,0]);
+      state.setConn(ConnState.disconnected);
+      state.setConn(ConnState.connected);
+      telemetry({...square, 'kfw': target, 'ota_v':0});
+      expect(state.ota.phase, OtaPhase.restarting);
+      telemetry(rollback ? square : {...square, 'kfw': target});
+      expect(state.ota.phase, rollback ? OtaPhase.error : OtaPhase.done);
+    });
+  }
+
   test('FLS32 OTA requires Wi-Fi, acknowledgment and confirmed reboot on the same dial', () async {
     const rc16 = 'fls32-1.0.0-rc16', rc17 = 'fls32-1.0.0-rc17';
     const packet = {

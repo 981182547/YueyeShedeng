@@ -640,7 +640,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
         ),
         const SizedBox(height: 12),
         if (st.otaSupported ||
-            (st.isFls32 && ota.phase == OtaPhase.restarting)) ...[
+            ((st.isFls32 || st.isEp50) && ota.phase == OtaPhase.restarting)) ...[
           // 固件 OTA 升级
           _Card(
             child: Column(

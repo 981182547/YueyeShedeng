@@ -127,7 +127,7 @@ class _MainShellState extends State<MainShell> {
             MediaQuery.textScalerOf(context).scale(12) > 14;
         final bleText = st.linkLabel;
 
-        return Scaffold(
+        final shell = Scaffold(
           appBar: AppBar(
             titleSpacing: 12,
             title: FittedBox(
@@ -271,6 +271,11 @@ class _MainShellState extends State<MainShell> {
               destinations: destinations,
             ),
           ),
+        );
+        // Keep reconnect available after the display goes offline.
+        return AbsorbPointer(
+          absorbing: st.otaInstalling && st.isConnected,
+          child: shell,
         );
       },
     );
